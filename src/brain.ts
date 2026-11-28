@@ -564,9 +564,9 @@ export class DirectBrain implements BrainApi {
     return taken;
   }
 
-  /** Compare-and-swap on name + epoch; `next.epoch` is the old epoch + 1. Rows changed = 1 means this relay holds it. */
+  /** Compare-and-swap on name + epoch + an expired lease (expires_at <= now); `next.epoch` is the old epoch + 1. Rows changed = 1 means this relay holds it. */
   async casLease(name: string, expectEpoch: number, next: LeaseRow): Promise<LeaseRow | null> {
-    const n = await this.relay.update('cao_relay_lease', { name, epoch: expectEpoch }, {
+    const n = await this.relay.update('cao_relay_lease', { name, epoch: expectEpoch, expires_at: { lte: new Date(this.clock()).toISOString() } }, {
       epoch: next.epoch,
       holder: next.holder,
       acquired_at: next.acquired_at,
@@ -579,7 +579,7 @@ export class DirectBrain implements BrainApi {
   }
 
   async renewLease(name: string, epoch: number, heartbeatAt: string, expiresAt: string): Promise<LeaseRow | null> {
-    const n = await this.relay.update('cao_relay_lease', { name, epoch }, { heartbeat_at: heartbeatAt, expires_at: expiresAt });
+    const n = await this.relay.update('cao_relay_lease', { name, epoch, expires_at: { gt: new Date(this.clock()).toISOString() } }, { heartbeat_at: heartbeatAt, expires_at: expiresAt });
     if (n !== 1) return null;
     const known = this.held.get(name);
     const row = known && known.epoch === epoch ? { ...known, heartbeat_at: heartbeatAt, expires_at: expiresAt } : await this.getLease(name);

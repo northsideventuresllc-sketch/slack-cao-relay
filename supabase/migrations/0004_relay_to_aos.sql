@@ -32,6 +32,10 @@ end $$;
 -- Idempotent: the constraint comes off, the row is renamed (only if no 'axon' row exists yet), the constraint goes back on with the new name list.
 do $$
 begin
+  -- Both rows at once would make the new check fail half way; stop before anything changes in this block.
+  if exists (select 1 from aos.cao_relay_lease where name = 'axon-hermes') and exists (select 1 from aos.cao_relay_lease where name = 'axon') then
+    raise exception 'lease rows axon and axon-hermes both exist; stop and report to Claude CAO';
+  end if;
   alter table aos.cao_relay_lease drop constraint if exists cao_relay_lease_name_known;
   update aos.cao_relay_lease set name = 'axon'
    where name = 'axon-hermes' and not exists (select 1 from aos.cao_relay_lease where name = 'axon');

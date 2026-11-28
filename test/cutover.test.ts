@@ -310,12 +310,19 @@ test('lease: compare-and-swap on name + epoch takes an expired lease, refuses a 
   assert.equal(aos.tables.cao_relay_lease[0]!.holder, 'vm:cao-relay-axon');
   // stale epoch refuses
   assert.equal(await brain.casLease('axon', 0, mk('mini:cao-relay-axon', 1, 90_000)), null);
+  // a live lease (expires_at in the future) is refused even with the right epoch
+  assert.equal(await brain.casLease('axon', 1, mk('mini:cao-relay-axon', 2, 90_000)), null, 'live lease is not taken');
+  assert.deepEqual(aos.tables.cao_relay_lease[0]!.epoch, 1);
+  clock.advance(90_000);
   // takeover at epoch + 1 wins once, the loser sees a changed epoch
   assert.equal((await brain.casLease('axon', 1, mk('mini:cao-relay-axon', 2, 90_000)))?.epoch, 2);
   assert.equal(await brain.casLease('axon', 1, mk('vm:cao-relay-axon', 2, 90_000)), null);
   // renew is fenced by epoch
   assert.ok(await brain.renewLease('axon', 2, new Date(clock.now()).toISOString(), new Date(clock.now() + 90_000).toISOString()));
   assert.equal(await brain.renewLease('axon', 1, 'x', 'y'), null);
+  // renew of an already-expired lease lands nothing (the late-renew window)
+  clock.advance(91_000);
+  assert.equal(await brain.renewLease('axon', 2, new Date(clock.now()).toISOString(), new Date(clock.now() + 90_000).toISOString()), null, 'expired lease is not renewed');
   // heartbeat
   await brain.upsertHeartbeat('MUSE', new Date(clock.now()).toISOString());
   assert.equal((await brain.getHeartbeat('MUSE'))?.agent, 'MUSE');
