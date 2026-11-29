@@ -9,6 +9,44 @@
 -- (wave 3; SQL: Logs/Agent OS Build/Parked SQL/s4-drop-agent-comms-wave3.sql).
 -- Idempotent: every step checks first. Moving a table keeps its rows, columns and indexes.
 -- Not applied by hand: applies only after the council gate scores 95+ on this exact file (Rules 6, 13.7).
+--
+-- v2 (2026-11-29, Slack relay unblock): one transaction (begin/commit) with a VERIFY block that raises, so a
+-- wrong result rolls everything back. Guards: NI Brain only, old relay stopped (no live lease or heartbeat), live
+-- lease check is the expected one. The relay wrappers are now called with the harness IDENTITY TOKEN (first
+-- argument p_token, checked against aos_safe.harness_identities as public.aos_mirror_status_report does) over the
+-- publishable key, so the relay holds no database key (Rules 20.4, 20.7). aos_relay_delete stays service_role only.
+-- Target: NI Brain (uaztknnipdxxptrmlxlb). Never qtesdsxrfggdlxdaraaq.
+
+begin;
+set local lock_timeout = '10s';
+set local statement_timeout = '60s';
+
+-- Guards. Read-only; each raises and rolls the whole file back.
+do $$
+declare def text;
+begin
+  if to_regnamespace('aos') is null or to_regnamespace('aos_safe') is null or to_regclass('aos_safe.harness_identities') is null
+     or to_regprocedure('aos._lock(regclass)') is null or to_regnamespace('extensions') is null then
+    raise exception 'not NI Brain: aos, aos_safe.harness_identities, aos._lock or extensions is missing; stop and report';
+  end if;
+  -- The old VM relay must be stopped (Apply List Part 4 step 3). While the tables are still in public, any unexpired
+  -- lease or a heartbeat in the last 10 minutes means an old relay is still writing; the rename would race it.
+  if to_regclass('public.cao_relay_lease') is not null then
+    lock table public.cao_relay_lease, public.cao_heartbeat in access exclusive mode;
+    if exists (select 1 from public.cao_relay_lease where expires_at > now()) then
+      raise exception 'an unexpired lease exists in public.cao_relay_lease: the old relay is not stopped; stop and report';
+    end if;
+    if exists (select 1 from public.cao_heartbeat where heartbeat_at > now() - interval '10 minutes') then
+      raise exception 'a heartbeat newer than 10 minutes exists in public.cao_heartbeat: the old relay is not stopped; stop and report';
+    end if;
+  end if;
+  -- The lease check must read the old list (or already the new one); anything else is unknown, so stop.
+  select pg_get_constraintdef(oid) into def from pg_constraint
+   where conname = 'cao_relay_lease_name_known' and conrelid = coalesce(to_regclass('aos.cao_relay_lease'), to_regclass('public.cao_relay_lease'));
+  if def is not null and not (def like '%axon-hermes%' or def like '%''axon''%') then
+    raise exception 'unexpected cao_relay_lease_name_known: %; stop and report', def;
+  end if;
+end $$;
 
 do $$
 begin
@@ -43,6 +81,15 @@ begin
 end $$;
 
 -- Pointer-only: where a relayed message lives in Slack and what state it is in. No message text column.
+-- Target: NI Brain (uaztknnipdxxptrmlxlb). Never qtesdsxrfggdlxdaraaq.
+-- Rollback:
+--   drop function if exists public.aos_relay_select(text, text, jsonb, int), public.aos_relay_upsert(text, text, jsonb, text, text),
+--     public.aos_relay_update(text, text, jsonb, jsonb), public.aos_relay_delete(text, jsonb),
+--     aos._relay_check(text, text[]), aos._relay_where(text, jsonb), aos._relay_caller(text), aos._relay_scope(text, text, jsonb);
+--   drop trigger if exists relay_pointers_touch on aos.relay_pointers;
+--   drop function if exists aos._relay_pointers_touch();
+--   drop table if exists aos.relay_pointers;
+
 create table if not exists aos.relay_pointers (
   row_id text primary key,                       -- made by the writer: relay-<yyyymmddhhmmss>-<rand>
   from_cao text not null check (from_cao in ('muse', 'claude', 'gemini', 'axon')),
@@ -67,7 +114,10 @@ select aos._lock('aos.cao_heartbeat');
 
 -- ---------------------------------------------------------------------------------------------
 -- Public wrappers: the relay reaches aos over REST only through these (aos stays off the API,
--- same pattern as 005 and 011). service_role only. Allow-listed to the three relay tables.
+-- same pattern as 005, 011 and aos_mirror_status_report). select, upsert and update take the caller's harness
+-- identity token as p_token and are callable with the publishable key (anon): the token is the credential, and
+-- what each identity may touch is fixed below. aos_relay_delete stays service_role only (no relay calls it).
+-- Allow-listed to the three relay tables.
 -- Column-agnostic on purpose: columns are checked against the real table at call time and every
 -- value is cast to the column's own type, so the wrappers fit the tables whatever their columns are.
 -- A filter is a json object: {"col": value} means equals; {"col": {"lt": v}} also takes eq, ne, lte, gt, gte. A null value is allowed only with eq or ne.
@@ -109,48 +159,95 @@ begin
   return coalesce(nullif(array_to_string(parts, ' and '), ''), 'true');
 end $$;
 
-create or replace function public.aos_relay_select(p_table text, p_filter jsonb default '{}'::jsonb, p_limit int default 100)
-returns jsonb language plpgsql security definer set search_path = '' as $$
-declare out jsonb;
+-- Who is calling: the harness identity token, hashed and matched in aos_safe.harness_identities (status complete).
+-- Returns the relay name that identity runs (AXON CAO runs in Hermes, so hermes is axon), or null for an unknown token.
+create or replace function aos._relay_caller(p_token text)
+returns text language plpgsql stable security definer set search_path = '' as $$
+declare ident text;
 begin
+  select harness into ident from aos_safe.harness_identities
+   where status = 'complete' and token_hash = encode(extensions.digest(coalesce(p_token, ''), 'sha256'), 'hex');
+  return case ident when 'muse' then 'muse' when 'claude_code' then 'claude' when 'gemini_antigravity' then 'gemini' when 'hermes' then 'axon' end;
+end $$;
+
+-- The row scope of a caller: its own lease row, the pointers it sent or is to receive, and every heartbeat (read).
+create or replace function aos._relay_scope(p_table text, p_cao text, p_filter jsonb)
+returns text language plpgsql set search_path = '' as $$
+declare w text := aos._relay_where(p_table, p_filter);
+begin
+  return case p_table
+    when 'cao_relay_lease' then format('(%s) and name = %L', w, p_cao)
+    when 'relay_pointers' then format('(%s) and (from_cao = %L or to_cao = %L)', w, p_cao, p_cao)
+    else w end;
+end $$;
+
+-- v1 had other argument lists; remove them so no old overload (service_role, no token) is left behind.
+drop function if exists public.aos_relay_select(text, jsonb, int);
+drop function if exists public.aos_relay_upsert(text, jsonb, text);
+drop function if exists public.aos_relay_upsert(text, jsonb, text, text);
+drop function if exists public.aos_relay_update(text, jsonb, jsonb);
+
+create or replace function public.aos_relay_select(p_token text, p_table text, p_filter jsonb default '{}'::jsonb, p_limit int default 100)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare cao text := aos._relay_caller(p_token); out jsonb;
+begin
+  if cao is null then raise exception 'identity not recognised'; end if;
   execute format('select coalesce(jsonb_agg(to_jsonb(t)), ''[]''::jsonb) from (select * from aos.%I where %s limit %s) t',
-    p_table, aos._relay_where(p_table, p_filter), least(greatest(coalesce(p_limit, 100), 1), 1000)) into out;
+    p_table, aos._relay_scope(p_table, cao, p_filter), least(greatest(coalesce(p_limit, 100), 1), 1000)) into out;
   return out;
 end $$;
 
 -- p_on_conflict: 'update' (default) merges the row into the existing one; 'nothing' leaves an existing row alone and
 -- returns no row (the relay's insertLease: null means another relay took the row first).
-drop function if exists public.aos_relay_upsert(text, jsonb, text);
-create or replace function public.aos_relay_upsert(p_table text, p_row jsonb, p_conflict text, p_on_conflict text default 'update')
+-- Per identity: a lease row only under its own name; a pointer only from itself (an existing pointer is merged only if
+-- this caller sent it); heartbeats only by muse (rows MUSE and MINI-POLLER). The conflict column is the table's key.
+create or replace function public.aos_relay_upsert(p_token text, p_table text, p_row jsonb, p_conflict text, p_on_conflict text default 'update')
 returns jsonb language plpgsql security definer set search_path = '' as $$
-declare cols text[]; collist text; setlist text; action text; out jsonb;
+declare cao text := aos._relay_caller(p_token); cols text[]; collist text; setlist text; action text; guard text := ''; out jsonb;
 begin
+  if cao is null then raise exception 'identity not recognised'; end if;
   if p_row is null or jsonb_typeof(p_row) <> 'object' then raise exception 'row must be an object'; end if;
   if coalesce(p_on_conflict, 'update') not in ('update', 'nothing') then raise exception 'p_on_conflict must be update or nothing'; end if;
+  if p_table not in ('cao_relay_lease', 'cao_heartbeat', 'relay_pointers') then raise exception 'not a relay table'; end if;
+  if p_conflict is distinct from (case p_table when 'cao_relay_lease' then 'name' when 'cao_heartbeat' then 'agent' else 'row_id' end) then
+    raise exception 'conflict column must be the table key'; end if;
+  if p_table = 'cao_relay_lease' and p_row->>'name' is distinct from cao then raise exception 'a relay may write only its own lease row'; end if;
+  if p_table = 'relay_pointers' then
+    if p_row->>'from_cao' is distinct from cao then raise exception 'a relay may write only pointers it sends'; end if;
+    guard := format(' where aos.relay_pointers.from_cao = %L', cao);
+  end if;
+  if p_table = 'cao_heartbeat' and (cao <> 'muse' or coalesce(p_row->>'agent', '') not in ('MUSE', 'MINI-POLLER')) then
+    raise exception 'only muse writes heartbeats (MUSE, MINI-POLLER)'; end if;
   cols := array(select jsonb_object_keys(p_row));
   perform aos._relay_check(p_table, cols || p_conflict);
   collist := (select string_agg(format('%I', c), ', ') from unnest(cols) c);
   setlist := (select string_agg(format('%I = excluded.%I', c, c), ', ') from unnest(cols) c where c <> p_conflict);
-  action := case when coalesce(p_on_conflict, 'update') = 'nothing' or setlist is null then 'nothing' else 'update set ' || setlist end;
+  action := case when coalesce(p_on_conflict, 'update') = 'nothing' or setlist is null then 'nothing' else 'update set ' || setlist || guard end;
   execute format('with ins as (insert into aos.%1$I (%2$s) select %2$s from jsonb_populate_record(null::aos.%1$I, $1) on conflict (%3$I) do %4$s returning *) select coalesce(jsonb_agg(to_jsonb(ins)), ''[]''::jsonb) from ins',
     p_table, collist, p_conflict, action) into out using p_row;
   return out;
 end $$;
 
--- Compare-and-swap: updates only rows matching the filter, returns how many changed (the lease uses this).
-create or replace function public.aos_relay_update(p_table text, p_filter jsonb, p_patch jsonb)
+-- Compare-and-swap: updates only rows matching the filter, inside the caller's scope; returns how many changed (the lease uses this).
+-- A lease patch cannot rename the row, a pointer patch cannot change its key, sender, receiver or created_at.
+create or replace function public.aos_relay_update(p_token text, p_table text, p_filter jsonb, p_patch jsonb)
 returns int language plpgsql security definer set search_path = '' as $$
-declare cols text[]; setlist text; n int;
+declare cao text := aos._relay_caller(p_token); cols text[]; setlist text; n int;
 begin
+  if cao is null then raise exception 'identity not recognised'; end if;
   if p_patch is null or jsonb_typeof(p_patch) <> 'object' then raise exception 'patch must be an object'; end if;
   if p_filter is null or p_filter = '{}'::jsonb then raise exception 'update needs a filter'; end if;
+  if p_table = 'cao_heartbeat' and cao <> 'muse' then raise exception 'only muse writes heartbeats'; end if;
   cols := array(select jsonb_object_keys(p_patch));
+  if p_table = 'cao_relay_lease' and 'name' = any(cols) then raise exception 'a lease row cannot be renamed'; end if;
+  if p_table = 'relay_pointers' and cols && array['row_id', 'from_cao', 'to_cao', 'created_at'] then raise exception 'pointer key, sender, receiver and created_at are fixed'; end if;
   perform aos._relay_check(p_table, cols);
   setlist := (select string_agg(format('%I = (jsonb_populate_record(null::aos.%I, $1)).%I', c, p_table, c), ', ') from unnest(cols) c);
-  execute format('with u as (update aos.%I set %s where %s returning 1) select count(*) from u', p_table, setlist, aos._relay_where(p_table, p_filter)) into n using p_patch;
+  execute format('with u as (update aos.%I set %s where %s returning 1) select count(*) from u', p_table, setlist, aos._relay_scope(p_table, cao, p_filter)) into n using p_patch;
   return n;
 end $$;
 
+-- Not used by any relay; kept for the CAO's own clean-up through service_role. No token route.
 create or replace function public.aos_relay_delete(p_table text, p_filter jsonb)
 returns int language plpgsql security definer set search_path = '' as $$
 declare n int;
@@ -160,8 +257,55 @@ begin
   return n;
 end $$;
 
-revoke all on function aos._relay_check(text, text[]), aos._relay_where(text, jsonb) from public, anon, authenticated;
-revoke all on function public.aos_relay_select(text, jsonb, int), public.aos_relay_upsert(text, jsonb, text, text),
-  public.aos_relay_update(text, jsonb, jsonb), public.aos_relay_delete(text, jsonb) from public, anon, authenticated;
-grant execute on function public.aos_relay_select(text, jsonb, int), public.aos_relay_upsert(text, jsonb, text, text),
-  public.aos_relay_update(text, jsonb, jsonb), public.aos_relay_delete(text, jsonb) to service_role;
+revoke all on function aos._relay_check(text, text[]), aos._relay_where(text, jsonb), aos._relay_caller(text), aos._relay_scope(text, text, jsonb) from public, anon, authenticated;
+revoke all on function public.aos_relay_select(text, text, jsonb, int), public.aos_relay_upsert(text, text, jsonb, text, text),
+  public.aos_relay_update(text, text, jsonb, jsonb), public.aos_relay_delete(text, jsonb) from public, anon, authenticated;
+-- The token is the credential: the three token wrappers are open to the publishable key (anon). Delete is not.
+grant execute on function public.aos_relay_select(text, text, jsonb, int), public.aos_relay_upsert(text, text, jsonb, text, text),
+  public.aos_relay_update(text, text, jsonb, jsonb) to anon, authenticated, service_role;
+grant execute on function public.aos_relay_delete(text, jsonb) to service_role;
+
+-- VERIFY. Raises on the first wrong answer, which rolls the whole file back (nothing is half applied).
+do $$
+declare n int; bad boolean := false;
+begin
+  if to_regclass('aos.cao_relay_lease') is null or to_regclass('aos.cao_heartbeat') is null or to_regclass('aos.relay_pointers') is null then
+    raise exception 'VERIFY: an aos relay table is missing'; end if;
+  if to_regclass('public.cao_relay_lease') is not null or to_regclass('public.cao_heartbeat') is not null
+     or to_regclass('public.cto_relay_lease') is not null or to_regclass('public.cto_heartbeat') is not null then
+    raise exception 'VERIFY: an old public relay table or cto_* view is still there'; end if;
+  if (select count(*) from pg_proc p join pg_namespace s on s.oid = p.pronamespace where s.nspname = 'public' and p.proname like 'aos_relay_%') <> 4 then
+    raise exception 'VERIFY: expected exactly 4 public aos_relay_* functions'; end if;
+  if (select count(*) from pg_proc where proname = 'aos_relay_upsert') <> 1 or (select pronargs from pg_proc where proname = 'aos_relay_upsert') <> 5 then
+    raise exception 'VERIFY: aos_relay_upsert must be one function with 5 arguments'; end if;
+  if not (has_function_privilege('anon', 'public.aos_relay_select(text,text,jsonb,int)', 'execute')
+      and has_function_privilege('anon', 'public.aos_relay_upsert(text,text,jsonb,text,text)', 'execute')
+      and has_function_privilege('anon', 'public.aos_relay_update(text,text,jsonb,jsonb)', 'execute')) then
+    raise exception 'VERIFY: the token wrappers are not callable by the publishable key'; end if;
+  if has_function_privilege('anon', 'public.aos_relay_delete(text,jsonb)', 'execute') or has_function_privilege('authenticated', 'public.aos_relay_delete(text,jsonb)', 'execute') then
+    raise exception 'VERIFY: aos_relay_delete is open to anon or authenticated'; end if;
+  if has_function_privilege('anon', 'aos._relay_caller(text)', 'execute') or has_function_privilege('anon', 'aos._relay_scope(text,text,jsonb)', 'execute') then
+    raise exception 'VERIFY: an aos helper function is open to anon'; end if;
+  if has_table_privilege('anon', 'aos.relay_pointers', 'select') or has_table_privilege('authenticated', 'aos.cao_relay_lease', 'select')
+     or has_table_privilege('anon', 'aos.cao_heartbeat', 'select') then
+    raise exception 'VERIFY: a relay table is readable by anon or authenticated'; end if;
+  select count(*) into n from pg_class where oid in ('aos.relay_pointers'::regclass, 'aos.cao_relay_lease'::regclass, 'aos.cao_heartbeat'::regclass) and relrowsecurity and relforcerowsecurity;
+  if n <> 3 then raise exception 'VERIFY: row level security is not on and forced on all three relay tables'; end if;
+  if not exists (select 1 from pg_constraint where conname = 'cao_relay_lease_name_known' and conrelid = 'aos.cao_relay_lease'::regclass
+                 and pg_get_constraintdef(oid) like '%''muse''%' and pg_get_constraintdef(oid) like '%''claude''%' and pg_get_constraintdef(oid) like '%''gemini''%'
+                 and pg_get_constraintdef(oid) like '%''axon''%' and pg_get_constraintdef(oid) not like '%axon-hermes%') then
+    raise exception 'VERIFY: cao_relay_lease_name_known does not list muse, claude, gemini, axon'; end if;
+  if exists (select 1 from aos.cao_relay_lease where name = 'axon-hermes') then raise exception 'VERIFY: a lease row axon-hermes is left'; end if;
+  if not exists (select 1 from pg_trigger where tgrelid = 'aos.relay_pointers'::regclass and tgname = 'relay_pointers_touch' and not tgisinternal) then
+    raise exception 'VERIFY: relay_pointers_touch trigger is missing'; end if;
+  if exists (select 1 from information_schema.columns where table_schema = 'aos' and table_name = 'relay_pointers' and column_name in ('body', 'text', 'message', 'content', 'task')) then
+    raise exception 'VERIFY: relay_pointers must hold no message text column'; end if;
+  -- Behaviour: an unknown token is refused by all three token wrappers (no database key and no valid token needed).
+  begin perform public.aos_relay_select('not-a-token', 'cao_relay_lease'); bad := true; exception when others then if sqlerrm <> 'identity not recognised' then bad := true; end if; end;
+  begin perform public.aos_relay_upsert('not-a-token', 'cao_relay_lease', '{"name":"muse"}'::jsonb, 'name'); bad := true; exception when others then if sqlerrm <> 'identity not recognised' then bad := true; end if; end;
+  begin perform public.aos_relay_update('not-a-token', 'cao_relay_lease', '{"name":"muse"}'::jsonb, '{"epoch":2}'::jsonb); bad := true; exception when others then if sqlerrm <> 'identity not recognised' then bad := true; end if; end;
+  begin perform public.aos_relay_select(null, 'cao_relay_lease'); bad := true; exception when others then if sqlerrm <> 'identity not recognised' then bad := true; end if; end;
+  if bad then raise exception 'VERIFY: a token wrapper did not refuse an unknown token'; end if;
+end $$;
+
+commit;

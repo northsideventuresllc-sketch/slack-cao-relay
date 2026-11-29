@@ -6,9 +6,9 @@
 # and writes them to tmpfs /run/credentials/cao-relay-<cao>/ (dir 0500, files
 # 0400, owner = the service user). The fresh fetch always overwrites, so a key
 # rotated in the vault wins over a stale tmpfs copy.
-#   muse|claude|gemini|axon: brain-key, vault-read-key (Slack tokens come from the doorman, not from here;
-#                 no relay reaches the brain through another)
-#   heartbeat:    brain-key only (cron cao-heartbeat)
+#   muse|claude|gemini|axon: vault-read-key (Slack tokens come from the doorman, not from here; there is no
+#                 NI Brain key: each relay calls the brain with its own identity token and the publishable key)
+#   heartbeat:    nothing (the unit now loads the muse identity token itself); the target is kept so old units still start
 #   offhost:      vault-write-key only (nightly off-host copy + vault filing; owner root)
 # The hook's own vault credential is the machine token `vault-cli-machine`,
 # written by the deploy script to /etc/cao-relay/vault-token (0400 root).
@@ -49,16 +49,15 @@ case "$VAULT_GET" in *"<"*) echo "cao-relay-fetch-keys: VAULT_GET is still a <PL
 
 label_for() { # $1 = credential file name
   local key; key="LABEL_$(echo "${target}_$1" | tr 'a-z-' 'A-Z_')"
-  if [ "$target" = heartbeat ] && [ "$1" = brain-key ]; then key="LABEL_MUSE_BRAIN_KEY"; fi
   if [ "$1" = vault-read-key ]; then key="LABEL_VAULT_READ_KEY"; fi     # one read-only deploy key, shared
   if [ "$1" = vault-write-key ]; then key="LABEL_VAULT_WRITE_KEY"; fi
   printf '%s' "${!key:-}"
 }
 
 case "$target" in
-  heartbeat) files="brain-key" ;;
+  heartbeat) files="" ;;
   offhost) files="vault-write-key" ;;
-  *) files="brain-key vault-read-key" ;;
+  *) files="vault-read-key" ;;
 esac
 
 tmp="$dir.new.$$"
@@ -80,4 +79,4 @@ chown -R "$user:$user" "$tmp"
 chmod 0500 "$tmp"
 rm -rf "$dir"
 mv "$tmp" "$dir"
-echo "cao-relay-fetch-keys: $target keys refreshed ($(echo $files | wc -w) files)"
+echo "cao-relay-fetch-keys: $target keys refreshed ($(echo "$files" | wc -w) files)"

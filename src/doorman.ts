@@ -71,6 +71,13 @@ export function readIdentityToken(identity: HarnessIdentity, opts: IdentityStore
   return v;
 }
 
+/** What a relay needs to call the brain wrappers: the public key from relay.env and its own identity token. No database key. */
+export function brainAuth(identity: HarnessIdentity, env: NodeJS.ProcessEnv, opts: IdentityStoreOptions = {}): { publishableKey: string; identityToken: string } {
+  const publishableKey = env.SUPABASE_PUBLISHABLE_KEY;
+  if (!publishableKey) throw new Error('SUPABASE_PUBLISHABLE_KEY not set');
+  return { publishableKey, identityToken: readIdentityToken(identity, opts) };
+}
+
 export interface HttpDoormanOptions {
   url: string;
   publishableKey: string;

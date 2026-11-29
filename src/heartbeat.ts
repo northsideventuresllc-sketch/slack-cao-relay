@@ -3,7 +3,7 @@
 // brain key. Table cao_heartbeat (agent, heartbeat_at).
 
 import { DirectBrain } from './brain.js';
-import { CRED_BRAIN, readCredential } from './credentials.js';
+import { IdentityUnavailable, brainAuth } from './doorman.js';
 import { withLegacyEnv } from './legacy.js';
 
 export async function writeHeartbeat(rawEnv: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -13,7 +13,13 @@ export async function writeHeartbeat(rawEnv: NodeJS.ProcessEnv = process.env): P
     process.stderr.write('SUPABASE_URL not set\n');
     return 78;
   }
-  const brain = new DirectBrain({ supabaseUrl: url, apiKey: readCredential(env.CAO_RELAY_KEY_DIR ?? env.CREDENTIALS_DIRECTORY ?? null, CRED_BRAIN), httpsProxy: env.CAO_RELAY_HTTPS_PROXY ?? null, timeoutMs: 10_000 });
+  let brain: DirectBrain;
+  try {
+    brain = new DirectBrain({ supabaseUrl: url, ...brainAuth('muse', env, { identityDir: env.CREDENTIALS_DIRECTORY ?? null }), httpsProxy: env.CAO_RELAY_HTTPS_PROXY ?? null, timeoutMs: 10_000 });
+  } catch (err) {
+    process.stderr.write(JSON.stringify({ msg: 'heartbeat not started', err: err instanceof IdentityUnavailable ? err.message : (err as Error).message }) + '\n');
+    return 78;
+  }
   try {
     await brain.upsertHeartbeat('MUSE', new Date().toISOString());
     process.stdout.write(JSON.stringify({ msg: 'heartbeat written', agent: 'MUSE' }) + '\n');

@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { WebClient, LogLevel } from '@slack/web-api';
 import { DirectBrain, type BrainApi } from './brain.js';
-import { DOORMAN_JOB, HttpDoorman, readIdentityToken, relaySecretNames } from './doorman.js';
+import { DOORMAN_JOB, HttpDoorman, IdentityUnavailable, brainAuth, readIdentityToken, relaySecretNames } from './doorman.js';
 import { caoEntry, loadRegistry, type Registry } from './config.js';
 import { withLegacyEnv } from './legacy.js';
 import { assertBotTokenShape } from './slackguard.js';
@@ -42,7 +42,6 @@ const StateSchema = z.object({
 });
 type PollerState = z.infer<typeof StateSchema>;
 
-const SecretsSchema = z.object({ brainKey: z.string().min(1) }); // the only secret on stdin; the Slack read token comes from the doorman
 
 export interface PollerDecision {
   heartbeatAgeMs: number | null; // null = brain down (treated as offline)
@@ -111,10 +110,16 @@ export async function runPoller(rawEnv: NodeJS.ProcessEnv = process.env): Promis
   const vmLan = env.CAO_RELAY_VM_LAN ?? registry.healthBind.find((h) => h !== '127.0.0.1') ?? '127.0.0.1';
   const url = env.SUPABASE_URL;
   if (!url) return 78;
-  const secrets = SecretsSchema.parse(JSON.parse(readFileSync(0, 'utf8')));
+  let auth: ReturnType<typeof brainAuth>;
+  try {
+    auth = brainAuth(caoEntry(registry, 'muse').harnessIdentity, env); // the poller runs as muse: no database key, no stdin secret
+  } catch (err) {
+    log.error('poller not started', { why: err instanceof IdentityUnavailable ? err.message : (err as Error).message });
+    return 78;
+  }
   const brain: BrainApi = new DirectBrain({
     supabaseUrl: url,
-    apiKey: secrets.brainKey,
+    ...auth,
     timeoutMs: 10_000,
     directory: { slackDomain: registry.workspace.domain, caoBotsChannelId: registry.caoBotsChannelId, caos: registry.caos },
   });

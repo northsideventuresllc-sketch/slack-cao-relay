@@ -12,13 +12,10 @@ VAULT_GET="<VAULT_GET_COMMAND>"
 # Secure Vault labels (C2-FU-4). These are the labels each key is STORED UNDER
 # (runbook §2.4 says where each value comes from in Slack). The brain key label
 # Labels keep their original cto-relay-* names on purpose: they name live secrets in the safe; renaming a secret follows rules 20.8 and is a separate JB-approved change.
-# Each relay fetches the NI Brain service key itself (no relay reaches the brain through another).
 # The Slack bot and app tokens are NOT listed here: they come only from the doorman (src/doorman.ts).
 # The existing cto-relay-* keychain items stay where they are (rules 20.8).
-LABEL_MUSE_BRAIN_KEY="cto-relay-muse"
-LABEL_CLAUDE_BRAIN_KEY="cto-relay-muse"
-LABEL_GEMINI_BRAIN_KEY="cto-relay-muse"
-LABEL_AXON_BRAIN_KEY="cto-relay-muse"
+# (No NI Brain key label any more: the relays call the brain with their own identity token and the publishable key.
+# The old cto-relay-muse item is left in place and untouched; retiring it is a separate, later change.)
 # Vault repo deploy keys (C2-FU-2, C2-FU-3): one read-only key for close-out
 # read-back (all four programs), one write key for the nightly vault filing.
 LABEL_VAULT_READ_KEY="cto-relay-vault-read"

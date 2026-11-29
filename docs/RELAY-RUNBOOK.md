@@ -29,7 +29,7 @@ This runbook is written so Claude CAO can rebuild the relay alone (Phase 2 solo-
   - `vault/`: this program's checkout of the vault.
   - Muse only: `post-queue.jsonl`, `mirror/` and `archive/`.
 - **Post-queue file layout (R7-FU-7):** v1 has exactly one post-queue file, `/var/lib/cao-relay/muse/post-queue.jsonl`. The Claude, Gemini and AXON CAO programs have none. Off-VM CAOs cannot write to this VM, so their words go through Muse CAO into the Muse file (D2). Their programs' `message` events feed only abort parsing.
-- **Keys:** `/run/credentials/cao-relay-<cao>/` holds `brain-key` and `vault-read-key` only. This is tmpfs (dir 0500, files 0400, owner = the service user). It is rewritten on every start and wiped on stop. The Slack bot and app tokens are not stored on disk: each relay asks the doorman for them at start (section 1a). The relay's own identity token is the systemd credential `doorman-identity` (`LoadCredential=doorman-identity:/etc/credstore/doorman-identity-<identity>`), on the mini the keychain item `nvg-doorman-identity` (account = the identity).
+- **Keys:** `/run/credentials/cao-relay-<cao>/` holds `vault-read-key` only (there is no brain key: the relay reaches the brain with its own identity token and the publishable key, see "No database key" below). This is tmpfs (dir 0500, files 0400, owner = the service user). It is rewritten on every start and wiped on stop. The Slack bot and app tokens are not stored on disk: each relay asks the doorman for them at start (section 1a). The relay's own identity token is the systemd credential `doorman-identity` (`LoadCredential=doorman-identity:/etc/credstore/doorman-identity-<identity>`), on the mini the keychain item `nvg-doorman-identity` (account = the identity).
 - **Sockets:**
   - `/run/cao-relay/<cao>/control.sock` (group `cao-relay-admin`).
 - **Brain tables touched, and only these** (all in the `aos` schema, reached only through the four wrappers `aos_relay_select`, `aos_relay_upsert`, `aos_relay_update`, `aos_relay_delete` from `supabase/migrations/0004_relay_to_aos.sql`, with the service_role key):
@@ -197,7 +197,7 @@ Labels only; never values.
 
 | File in tmpfs | Who | Vault label |
 |---|---|---|
-| `brain-key` | each program + `cao-heartbeat` (the one shared brain key) | `cto-relay-muse` |
+| ~~`brain-key`~~ | retired: no relay or cron holds a database key (Rules 20.4, 20.7). The old `cto-relay-muse` item is left untouched; retire it in a separate change. | |
 | `vault-read-key` | each program | `cto-relay-vault-read` (read-only vault deploy key) |
 | `vault-write-key` | the nightly off-host job only | `cto-relay-vault-write` (vault deploy key with write access) |
 
@@ -360,7 +360,7 @@ It is a 1-minute cron on the mini:
 ```
 * * * * * /opt/cao-relay/deploy/scripts/mini-poller.sh
 ```
-It runs as user `cao-relay-muse`. The brain key comes from that user's keychain and reaches the poller on stdin only; the Slack read token for the fallback sweep comes from the doorman (identity `muse`, keychain item `nvg-doorman-identity`).
+It runs as user `cao-relay-muse`. The poller reads the `muse` identity from that user's keychain itself (no stdin, no database key) and calls the brain wrappers with it and the publishable key; the Slack read token for the fallback sweep comes from the doorman (identity `muse`, keychain item `nvg-doorman-identity`).
 - **What it checks:** it curls `http://198.19.0.2:9101..9104/health` and reads the `cao_heartbeat` row for MUSE.
 - **Offline:** the heartbeat is older than 30 min, or the brain is down (fail-safe).
 - **Alert at 45 min:** a line in `/var/lib/cao-relay/mini/alerts.jsonl`, which Claude CAO reads at the morning check-in.
@@ -368,7 +368,7 @@ It runs as user `cao-relay-muse`. The brain key comes from that user's keychain 
 - **Dead-owner sweep (R7-NEW-4):** while the Muse program is down, the poller runs the D5 §6 sweep every 6 h with the **reduced** still-active test: prongs (b) + (c) only. Prong (a) is skipped, because the mini has no adapter to probe and no v1 adapter has a live probe anyway.
   - (b) reads the last 24 h of Slack history in the four CAO channels from `config/registry.json`. It uses the Muse CAO bot token (`channels:history` / `groups:history`), asked from the doorman with the `muse` identity at the time of the sweep. No Slack token is kept in the keychain or written to disk.
 
-**Mini keychain items** (C1-FU-3) are created at failover setup in each `cao-relay-<cao>` macOS user's login keychain, with the same names as the vault labels: `cto-relay-muse` (the one shared brain key, in every relay's keychain) and `nvg-doorman-identity` (account = that relay's identity). `mini-run.sh` copies only the brain key to a private temp dir; it never touches Slack tokens.
+**Mini keychain items** (C1-FU-3) are created at failover setup in each `cao-relay-<cao>` macOS user's login keychain, with the same names as the vault labels: `nvg-doorman-identity` (account = that relay's identity). `mini-run.sh` reads no keychain item; the relay reads its own identity and never touches Slack tokens through the wrapper. The old `cto-relay-muse` item is no longer read.
   - (c) reads `evidence.relay.last_progress_at` from the **live** brain rows, not from the up-to-24-hours-stale off-host run-log copy.
   - Findings go to `Claude CAO`, labelled "reduced test: prongs b+c". The fallback never posts in Slack.
 - **The poller's own liveness (R7-NEW-5):** every run writes a `cao_heartbeat` row for agent `MINI-POLLER`. The VM Muse program checks it every minute. If it is stale for over 5 min, it alerts and posts "The mini poller has stopped answering…" in #cao-bots, once per incident, then "The mini poller is back." on recovery.
@@ -579,3 +579,7 @@ Local checks, run in the repo:
 npm ci && npm run check
 ```
 That runs typecheck (`tsc --noEmit`), the test suite (74 tests), and the key-pattern grep. Run `npm run lint:shell` for the deploy scripts.
+
+## No database key (doorman-only brain access)
+
+Every brain call is `POST <SUPABASE_URL>/rest/v1/rpc/aos_relay_select|upsert|update` with the publishable key in `apikey` and `Authorization`, and the relay's own harness identity token as the first argument `p_token`. The wrapper (nv-vault 012, copied here as `0004`) hashes the token against `aos_safe.harness_identities` and limits the caller: a lease row only under its own name, pointers only from or to itself, heartbeats only by `muse` (rows `MUSE` and `MINI-POLLER`). `aos_relay_delete` is service_role only and no relay calls it. Identities: muse to muse, claude_code to claude, gemini_antigravity to gemini, hermes to axon. The cron heartbeat unit and the mini poller and check-in use the `muse` identity. Rules 20.4 and 20.7: one doorman, one identity per harness, no master key in any agent.

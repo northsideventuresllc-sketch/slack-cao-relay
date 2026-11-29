@@ -404,7 +404,7 @@ test('contract: every RPC body key the HttpAosRelay client sends is a real param
   try {
     const port = (server.address() as { port: number }).port;
     const { HttpAosRelay } = await import('../src/brain.js');
-    const http = new HttpAosRelay({ supabaseUrl: `http://127.0.0.1:${port}`, apiKey: 'test-key-not-real' });
+    const http = new HttpAosRelay({ supabaseUrl: `http://127.0.0.1:${port}`, publishableKey: 'test-pub-not-real', identityToken: 'test-token-not-real' });
     await http.select('cao_relay_lease', { name: 'axon' }, 1);
     await http.upsert('cao_relay_lease', { name: 'axon', epoch: 1 }, 'name', 'nothing');
     await http.upsert('cao_heartbeat', { agent: 'MUSE', heartbeat_at: 'x' }, 'agent');
