@@ -1,10 +1,10 @@
 {
-  "$comment": "CAO registry — the single source for which adapter serves which CAO (PLAN-v7 D6). IDs from RUNBOOK.md Phase 1 verification (2026-11-05). Agent names: MUSE, Claude CAO, Gemini CAO, AXON CAO. harnessIdentity is the one doorman identity each relay asks with (muse, claude_code, gemini_antigravity, hermes). AXON CAO is the name of the AXON app and bot (Hermes is the harness; v4.0 cutover). Values in <ANGLE_BRACKETS> are placeholders: the relay refuses to start while any placeholder remains. Channel ids and names recorded 2026-11-25 from the live Slack workspace (#cao-bots, #cao-muse, #cao-claude, #cao-gemini, #cao-axon; all public, created 2026-11-20). The axon relay posts to #cao-axon. The slash command /fire-axon-hermes is the name configured in the Slack app and stays until the app is changed.",
+  "$comment": "CAO registry — the single source for which adapter serves which CAO (PLAN-v7 D6). IDs from RUNBOOK.md Phase 1 verification (2026-11-05). Agent names: MUSE, Claude CAO, Gemini CAO, AXON CAO. harnessIdentity is the one doorman identity each relay asks with (muse, claude_code, gemini_antigravity, hermes). AXON CAO is the name of the AXON app and bot (Hermes is the harness; v4.0 cutover). Values in <ANGLE_BRACKETS> are placeholders: the relay refuses to start while any placeholder remains. Channel ids re-recorded 2026-11-29 from workspace T0CDTE2JR0B after the 2026-11-25 ids were found to belong to another workspace; channels created 2026-11-29 (#cao-bots, #cao-muse, #cao-claude, #cao-gemini, #cao-axon; all public). The axon relay posts to #cao-axon. The slash command /fire-axon-hermes is the name configured in the Slack app and stays until the app is changed.",
   "workspace": {
     "teamId": "T0CDTE2JR0B",
     "domain": "northsidevent-jtb2955.slack.com"
   },
-  "caoBotsChannelId": "C0CKKGVF4P5",
+  "caoBotsChannelId": "C0CMR6PLH7Y",
   "jbUserId": "U0CDUC7UEP7",
   "allowlist": {
     "$comment": "Authors allowed to start work. Default: the four CAO bot user ids only. JB's id is recorded above for the future membership step and is NOT in the allowlist (Phase 1 exit rule).",
@@ -20,7 +20,7 @@
       "botUserId": "U0CDXQM4FUN",
       "adapter": "automatic-muse",
       "agentName": "MUSE",
-      "channelId": "C0CKACGNP2T",
+      "channelId": "C0CNMGMUNJC",
       "channelName": "cao-muse",
       "command": "/fire-muse",
       "healthPort": 9101,
@@ -35,7 +35,7 @@
       "botUserId": "U0CDJCQ3K3R",
       "adapter": "manual",
       "agentName": "Claude CAO",
-      "channelId": "C0CKVEVM1QU",
+      "channelId": "C0CNMGN0DGQ",
       "channelName": "cao-claude",
       "command": "/fire-claude",
       "healthPort": 9102,
@@ -50,7 +50,7 @@
       "botUserId": "U0CDJCXHW0P",
       "adapter": "manual",
       "agentName": "Gemini CAO",
-      "channelId": "C0CKTLCEJ49",
+      "channelId": "C0CMMSJ7Z4M",
       "channelName": "cao-gemini",
       "command": "/fire-gemini",
       "healthPort": 9103,
@@ -65,7 +65,7 @@
       "botUserId": "U0CDXRAETNJ",
       "adapter": "manual",
       "agentName": "AXON CAO",
-      "channelId": "C0CKTLCH49X",
+      "channelId": "C0CMV2E08SD",
       "channelName": "cao-axon",
       "command": "/fire-axon-hermes",
       "healthPort": 9104,
