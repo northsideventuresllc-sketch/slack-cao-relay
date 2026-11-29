@@ -126,7 +126,7 @@ test('0004: select, upsert and update take p_token first and are open to anon; d
   for (const fn of ['aos_relay_select', 'aos_relay_upsert', 'aos_relay_update']) assert.match(sql, new RegExp(`create or replace function public\\.${fn}\\(p_token text, p_table text`));
   assert.match(sql, /grant execute on function public\.aos_relay_delete\(text, jsonb\) to service_role;/);
   assert.match(sql, /public\.aos_relay_update\(text, text, jsonb, jsonb\) to anon, authenticated, service_role;/);
-  assert.match(sql, /revoke all on function aos\._relay_check\(text, text\[\]\), aos\._relay_where\(text, jsonb\), aos\._relay_caller\(text\), aos\._relay_scope\(text, text, jsonb\) from public, anon, authenticated;/);
+  assert.match(sql, /revoke all on function aos\._relay_check\(text, text\[\]\), aos\._relay_where\(text, jsonb\), aos\._relay_caller\(text\), aos\._relay_scope\(text, text, jsonb, boolean\) from public, anon, authenticated;/);
   assert.match(sql, /^begin;$/m);
   assert.match(sql, /^commit;$/m);
   assert.match(sql, /VERIFY: a token wrapper did not refuse an unknown token/);

@@ -10,10 +10,14 @@
 -- Idempotent: every step checks first. Moving a table keeps its rows, columns and indexes.
 -- Not applied by hand: applies only after the council gate scores 95+ on this exact file (Rules 6, 13.7).
 --
+-- agent_comms drop (item 46), JB order 2026-11-29: NO week-long wait. It runs THE SAME DAY, right after this file has moved the relay
+-- tables and the relay is confirmed posting (four lease rows held, a test post per channel). File: Logs/Agent OS Build/Parked SQL/s4-drop-agent-comms-wave3.sql.
 -- v2 (2026-11-29, Slack relay unblock): one transaction (begin/commit) with a VERIFY block that raises, so a
 -- wrong result rolls everything back. Guards: NI Brain only, old relay stopped (no live lease or heartbeat), live
 -- lease check is the expected one. The relay wrappers are now called with the harness IDENTITY TOKEN (first
--- argument p_token, checked against aos_safe.harness_identities as public.aos_mirror_status_report does) over the
+-- argument p_token, checked against aos_safe.harness_identities as public.aos_mirror_status_report does). Gate try 2 (D1 to D5): pointers are written by
+-- the RECEIVING relay (to_cao = caller); muse reads every pointer (its sweeps), the others only theirs; the merge never changes to_cao, from_cao or
+-- created_at; slack_link is an exact Slack permalink and fire_id a short id (no message text fits, rule 14.5); heartbeat updates touch heartbeat_at only over the
 -- publishable key, so the relay holds no database key (Rules 20.4, 20.7). aos_relay_delete stays service_role only.
 -- Target: NI Brain (uaztknnipdxxptrmlxlb). Never qtesdsxrfggdlxdaraaq.
 
@@ -85,7 +89,7 @@ end $$;
 -- Rollback:
 --   drop function if exists public.aos_relay_select(text, text, jsonb, int), public.aos_relay_upsert(text, text, jsonb, text, text),
 --     public.aos_relay_update(text, text, jsonb, jsonb), public.aos_relay_delete(text, jsonb),
---     aos._relay_check(text, text[]), aos._relay_where(text, jsonb), aos._relay_caller(text), aos._relay_scope(text, text, jsonb);
+--     aos._relay_check(text, text[]), aos._relay_where(text, jsonb), aos._relay_caller(text), aos._relay_scope(text, text, jsonb, boolean);
 --   drop trigger if exists relay_pointers_touch on aos.relay_pointers;
 --   drop function if exists aos._relay_pointers_touch();
 --   drop table if exists aos.relay_pointers;
@@ -95,12 +99,18 @@ create table if not exists aos.relay_pointers (
   from_cao text not null check (from_cao in ('muse', 'claude', 'gemini', 'axon')),
   to_cao text not null check (to_cao in ('muse', 'claude', 'gemini', 'axon')),
   slack_channel text not null check (slack_channel in ('cao-bots', 'cao-muse', 'cao-claude', 'cao-gemini', 'cao-axon')),
-  slack_link text not null check (slack_link ~ '^https://[a-z0-9-]+\.slack\.com/archives/'),
-  fire_id text,                                   -- the wake or fire this message started, if any
+  slack_link text not null,                       -- an exact Slack permalink (check below): a link, never message text
+  fire_id text,                                   -- the run id this message started, if any (short id; check below)
   state text not null check (state in ('posted', 'delivered', 'answered', 'failed')),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   check (from_cao <> to_cao));
+-- Rule 14.5: no message body can be stored. The link is an end-anchored permalink (channel id, optional message part, optional thread query); the id is short and plain.
+alter table aos.relay_pointers drop constraint if exists relay_pointers_slack_link_check;
+alter table aos.relay_pointers add constraint relay_pointers_slack_link_check
+  check (slack_link ~ '^https://[a-z0-9-]+\.slack\.com/archives/[A-Z0-9]{9,12}(/p[0-9]{16}(\?thread_ts=[0-9]{10}\.[0-9]{6}&cid=[A-Z0-9]{9,12})?)?$');
+alter table aos.relay_pointers drop constraint if exists relay_pointers_fire_id_check;
+alter table aos.relay_pointers add constraint relay_pointers_fire_id_check check (fire_id is null or fire_id ~ '^[A-Za-z0-9._:-]{1,64}$');
 create index if not exists relay_pointers_to_state_idx on aos.relay_pointers (to_cao, state);
 -- updated_at is kept by the database, not trusted from the caller.
 create or replace function aos._relay_pointers_touch() returns trigger language plpgsql set search_path = '' as $$
@@ -170,14 +180,18 @@ begin
   return case ident when 'muse' then 'muse' when 'claude_code' then 'claude' when 'gemini_antigravity' then 'gemini' when 'hermes' then 'axon' end;
 end $$;
 
--- The row scope of a caller: its own lease row, the pointers it sent or is to receive, and every heartbeat (read).
-create or replace function aos._relay_scope(p_table text, p_cao text, p_filter jsonb)
+-- The row scope of a caller. p_write = false is a read, true is an update.
+--   lease: its own row. Heartbeats: read all; written only for MUSE and MINI-POLLER. Pointers: the RECEIVER writes (to_cao = caller);
+--   a read is the pointers the caller sent or is to receive, and muse (its sweeps look at every CAO's pointers) reads them all, read-only.
+create or replace function aos._relay_scope(p_table text, p_cao text, p_filter jsonb, p_write boolean default false)
 returns text language plpgsql set search_path = '' as $$
 declare w text := aos._relay_where(p_table, p_filter);
 begin
-  return case p_table
-    when 'cao_relay_lease' then format('(%s) and name = %L', w, p_cao)
-    when 'relay_pointers' then format('(%s) and (from_cao = %L or to_cao = %L)', w, p_cao, p_cao)
+  return case
+    when p_table = 'cao_relay_lease' then format('(%s) and name = %L', w, p_cao)
+    when p_table = 'cao_heartbeat' and p_write then format('(%s) and agent in (''MUSE'', ''MINI-POLLER'')', w)
+    when p_table = 'relay_pointers' and p_write then format('(%s) and to_cao = %L', w, p_cao)
+    when p_table = 'relay_pointers' and p_cao <> 'muse' then format('(%s) and (from_cao = %L or to_cao = %L)', w, p_cao, p_cao)
     else w end;
 end $$;
 
@@ -186,6 +200,7 @@ drop function if exists public.aos_relay_select(text, jsonb, int);
 drop function if exists public.aos_relay_upsert(text, jsonb, text);
 drop function if exists public.aos_relay_upsert(text, jsonb, text, text);
 drop function if exists public.aos_relay_update(text, jsonb, jsonb);
+drop function if exists aos._relay_scope(text, text, jsonb);   -- v2 first draft had 3 arguments
 
 create or replace function public.aos_relay_select(p_token text, p_table text, p_filter jsonb default '{}'::jsonb, p_limit int default 100)
 returns jsonb language plpgsql security definer set search_path = '' as $$
@@ -199,8 +214,9 @@ end $$;
 
 -- p_on_conflict: 'update' (default) merges the row into the existing one; 'nothing' leaves an existing row alone and
 -- returns no row (the relay's insertLease: null means another relay took the row first).
--- Per identity: a lease row only under its own name; a pointer only from itself (an existing pointer is merged only if
--- this caller sent it); heartbeats only by muse (rows MUSE and MINI-POLLER). The conflict column is the table's key.
+-- Per identity: a lease row only under its own name; a pointer only TO itself (the receiving relay writes it; the sender is data, an existing
+-- pointer is merged only if this caller is its receiver, and the merge never changes from_cao, to_cao or created_at); heartbeats only by muse
+-- (rows MUSE and MINI-POLLER). The conflict column is the table's key.
 create or replace function public.aos_relay_upsert(p_token text, p_table text, p_row jsonb, p_conflict text, p_on_conflict text default 'update')
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare cao text := aos._relay_caller(p_token); cols text[]; collist text; setlist text; action text; guard text := ''; out jsonb;
@@ -213,15 +229,17 @@ begin
     raise exception 'conflict column must be the table key'; end if;
   if p_table = 'cao_relay_lease' and p_row->>'name' is distinct from cao then raise exception 'a relay may write only its own lease row'; end if;
   if p_table = 'relay_pointers' then
-    if p_row->>'from_cao' is distinct from cao then raise exception 'a relay may write only pointers it sends'; end if;
-    guard := format(' where aos.relay_pointers.from_cao = %L', cao);
+    if p_row->>'to_cao' is distinct from cao then raise exception 'a relay may write only pointers it receives'; end if;
+    guard := format(' where aos.relay_pointers.to_cao = %L', cao);
   end if;
   if p_table = 'cao_heartbeat' and (cao <> 'muse' or coalesce(p_row->>'agent', '') not in ('MUSE', 'MINI-POLLER')) then
     raise exception 'only muse writes heartbeats (MUSE, MINI-POLLER)'; end if;
   cols := array(select jsonb_object_keys(p_row));
   perform aos._relay_check(p_table, cols || p_conflict);
   collist := (select string_agg(format('%I', c), ', ') from unnest(cols) c);
-  setlist := (select string_agg(format('%I = excluded.%I', c, c), ', ') from unnest(cols) c where c <> p_conflict);
+  -- the merge never moves a key column: the key, the sender, the receiver, the creation time (pointers) or the name/agent (lease, heartbeat)
+  setlist := (select string_agg(format('%I = excluded.%I', c, c), ', ') from unnest(cols) c
+               where c <> p_conflict and not (p_table = 'relay_pointers' and c in ('row_id', 'from_cao', 'to_cao', 'created_at')));
   action := case when coalesce(p_on_conflict, 'update') = 'nothing' or setlist is null then 'nothing' else 'update set ' || setlist || guard end;
   execute format('with ins as (insert into aos.%1$I (%2$s) select %2$s from jsonb_populate_record(null::aos.%1$I, $1) on conflict (%3$I) do %4$s returning *) select coalesce(jsonb_agg(to_jsonb(ins)), ''[]''::jsonb) from ins',
     p_table, collist, p_conflict, action) into out using p_row;
@@ -229,7 +247,8 @@ begin
 end $$;
 
 -- Compare-and-swap: updates only rows matching the filter, inside the caller's scope; returns how many changed (the lease uses this).
--- A lease patch cannot rename the row, a pointer patch cannot change its key, sender, receiver or created_at.
+-- A lease patch cannot rename the row, a pointer patch cannot change its key, sender, receiver or created_at, a heartbeat patch only heartbeat_at.
+-- Pointers are updated only by their receiver; the lease only by its owner.
 create or replace function public.aos_relay_update(p_token text, p_table text, p_filter jsonb, p_patch jsonb)
 returns int language plpgsql security definer set search_path = '' as $$
 declare cao text := aos._relay_caller(p_token); cols text[]; setlist text; n int;
@@ -239,11 +258,12 @@ begin
   if p_filter is null or p_filter = '{}'::jsonb then raise exception 'update needs a filter'; end if;
   if p_table = 'cao_heartbeat' and cao <> 'muse' then raise exception 'only muse writes heartbeats'; end if;
   cols := array(select jsonb_object_keys(p_patch));
+  if p_table = 'cao_heartbeat' and not (cols <@ array['heartbeat_at']) then raise exception 'a heartbeat patch may change heartbeat_at only'; end if;
   if p_table = 'cao_relay_lease' and 'name' = any(cols) then raise exception 'a lease row cannot be renamed'; end if;
   if p_table = 'relay_pointers' and cols && array['row_id', 'from_cao', 'to_cao', 'created_at'] then raise exception 'pointer key, sender, receiver and created_at are fixed'; end if;
   perform aos._relay_check(p_table, cols);
   setlist := (select string_agg(format('%I = (jsonb_populate_record(null::aos.%I, $1)).%I', c, p_table, c), ', ') from unnest(cols) c);
-  execute format('with u as (update aos.%I set %s where %s returning 1) select count(*) from u', p_table, setlist, aos._relay_scope(p_table, cao, p_filter)) into n using p_patch;
+  execute format('with u as (update aos.%I set %s where %s returning 1) select count(*) from u', p_table, setlist, aos._relay_scope(p_table, cao, p_filter, true)) into n using p_patch;
   return n;
 end $$;
 
@@ -257,7 +277,7 @@ begin
   return n;
 end $$;
 
-revoke all on function aos._relay_check(text, text[]), aos._relay_where(text, jsonb), aos._relay_caller(text), aos._relay_scope(text, text, jsonb) from public, anon, authenticated;
+revoke all on function aos._relay_check(text, text[]), aos._relay_where(text, jsonb), aos._relay_caller(text), aos._relay_scope(text, text, jsonb, boolean) from public, anon, authenticated;
 revoke all on function public.aos_relay_select(text, text, jsonb, int), public.aos_relay_upsert(text, text, jsonb, text, text),
   public.aos_relay_update(text, text, jsonb, jsonb), public.aos_relay_delete(text, jsonb) from public, anon, authenticated;
 -- The token is the credential: the three token wrappers are open to the publishable key (anon). Delete is not.
@@ -284,7 +304,7 @@ begin
     raise exception 'VERIFY: the token wrappers are not callable by the publishable key'; end if;
   if has_function_privilege('anon', 'public.aos_relay_delete(text,jsonb)', 'execute') or has_function_privilege('authenticated', 'public.aos_relay_delete(text,jsonb)', 'execute') then
     raise exception 'VERIFY: aos_relay_delete is open to anon or authenticated'; end if;
-  if has_function_privilege('anon', 'aos._relay_caller(text)', 'execute') or has_function_privilege('anon', 'aos._relay_scope(text,text,jsonb)', 'execute') then
+  if has_function_privilege('anon', 'aos._relay_caller(text)', 'execute') or has_function_privilege('anon', 'aos._relay_scope(text,text,jsonb,boolean)', 'execute') then
     raise exception 'VERIFY: an aos helper function is open to anon'; end if;
   if has_table_privilege('anon', 'aos.relay_pointers', 'select') or has_table_privilege('authenticated', 'aos.cao_relay_lease', 'select')
      or has_table_privilege('anon', 'aos.cao_heartbeat', 'select') then
@@ -296,6 +316,9 @@ begin
                  and pg_get_constraintdef(oid) like '%''axon''%' and pg_get_constraintdef(oid) not like '%axon-hermes%') then
     raise exception 'VERIFY: cao_relay_lease_name_known does not list muse, claude, gemini, axon'; end if;
   if exists (select 1 from aos.cao_relay_lease where name = 'axon-hermes') then raise exception 'VERIFY: a lease row axon-hermes is left'; end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'aos.relay_pointers'::regclass and conname = 'relay_pointers_slack_link_check' and pg_get_constraintdef(oid) like '%$''%')
+     or not exists (select 1 from pg_constraint where conrelid = 'aos.relay_pointers'::regclass and conname = 'relay_pointers_fire_id_check') then
+    raise exception 'VERIFY: the slack_link or fire_id check is missing or not end-anchored'; end if;
   if not exists (select 1 from pg_trigger where tgrelid = 'aos.relay_pointers'::regclass and tgname = 'relay_pointers_touch' and not tgisinternal) then
     raise exception 'VERIFY: relay_pointers_touch trigger is missing'; end if;
   if exists (select 1 from information_schema.columns where table_schema = 'aos' and table_name = 'relay_pointers' and column_name in ('body', 'text', 'message', 'content', 'task')) then

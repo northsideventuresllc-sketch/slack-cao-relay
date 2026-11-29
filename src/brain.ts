@@ -489,10 +489,18 @@ export class DirectBrain implements BrainApi {
       slack_link: ev.slack?.permalink ?? slackLinkFor(d.slackDomain, ev.slack?.channel_id ?? d.caoBotsChannelId, ev.slack?.ts ?? null),
       pointer_synced: false,
     };
-    this.ledger.put(rec); // local first: a pointer write that times out is adopted by the retry (findFireRowByIdem)
-    await this.writePointer(rec);
-    this.markSynced(id, pointerStateFor(rec.status));
-    return this.toFireRow({ ...rec, pointer_synced: true });
+    this.ledger.put(rec); // local first: the run exists in the ledger whatever the brain says
+    try {
+      await this.writePointer(rec);
+      this.markSynced(id, pointerStateFor(rec.status));
+      return this.toFireRow({ ...rec, pointer_synced: true });
+    } catch (err) {
+      // Brain down, slow or refusing: the run is not lost and no raw error leaves here. The pointer stays unsynced and
+      // syncPointers() / findFireRowByIdem() push it later. A refusal (a 4xx other than 408 and 429) will not heal by retrying: say so once, ids only.
+      const status = err instanceof BrainError ? err.status : null;
+      if (status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429) this.opts.onNoPointer?.({ fireId: id, reason: `pointer-refused-${status}` });
+      return this.toFireRow({ ...rec, pointer_synced: false });
+    }
   }
 
   async getFireRow(id: string): Promise<FireRow | null> {
