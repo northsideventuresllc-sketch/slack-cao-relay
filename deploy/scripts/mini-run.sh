@@ -2,16 +2,14 @@
 # mini-run.sh <cao> — start one relay on the mini (launchd), run as the per-CAO macOS user cao-relay-<cao>.
 # Slack tokens are NOT read or copied here: the relay asks the doorman for them with its own identity token, which it reads
 # itself from this user's login keychain (item nvg-doorman-identity, account = the identity: muse, claude_code,
-# gemini_antigravity, hermes). The one thing this wrapper reads is the shared NI Brain key (keychain item cto-relay-muse, a
-# live secret label kept as is, rule 20.8) into a private tmpfs-style temp dir (0700, removed on exit) for all four relays.
+# gemini_antigravity, hermes). The relay reaches the brain with that same identity token and the publishable key through
+# the aos_relay_* wrappers: there is no NI Brain database key and this wrapper reads no keychain item at all.
 # CAO_RELAY_DOORMAN_URL and SUPABASE_PUBLISHABLE_KEY (not secret) come from /etc/cao-relay/relay.env.
 set -euo pipefail
 cao="$1"
 case "$cao" in muse|claude|gemini|axon) ;; *) echo "mini-run.sh: unknown relay $cao" >&2; exit 64 ;; esac
-key_dir=$(mktemp -d); chmod 0700 "$key_dir"; trap 'rm -rf "$key_dir"' EXIT
 umask 0277
-security find-generic-password -s "cto-relay-muse" -w > "$key_dir/brain-key"
-export CAO_RELAY_CAO="$cao" CAO_RELAY_KEY_DIR="$key_dir" CAO_RELAY_HOLDER=mini \
+export CAO_RELAY_CAO="$cao" CAO_RELAY_HOLDER=mini \
   CAO_RELAY_STATE_DIR="/var/lib/cao-relay/$cao" CAO_RELAY_RUN_DIR=/var/run/cao-relay \
   CAO_RELAY_HEALTH_BIND="${CAO_RELAY_MINI_HEALTH_BIND:-127.0.0.1}"
 # shellcheck source=/dev/null

@@ -2,8 +2,8 @@
 // cao-relay CLI.
 //   cao-relay run                         one relay program (CAO from CAO_RELAY_CAO; legacy CTO_RELAY_CTO still read)
 //   cao-relay heartbeat                   write Muse CAO's cao_heartbeat row (cron cao-heartbeat)
-//   cao-relay poller                      the mini poller (1-minute cron on the mini; secrets on stdin)
-//   cao-relay checkin-report              Claude CAO's 9am check-in report on the mini (brain key on stdin)
+//   cao-relay poller                      the mini poller (1-minute cron on the mini; muse identity from the keychain)
+//   cao-relay checkin-report              Claude CAO's 9am check-in report on the mini (muse identity from the keychain)
 //   cao-relay admin <cmd> --cao <cao> …   control socket: claim | start | link | stopped | closeout | review-clear | journal-has | status
 //   cao-relay post-queue-append …         append one validated entry to the Muse post-queue (run as cao-relay-muse)
 

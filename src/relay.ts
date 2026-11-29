@@ -22,7 +22,6 @@ import { Closeouts } from './closeout.js';
 import { isPlaceholder, placeholdersBlocking, type RelayConfig } from './config.js';
 import { ControlServer, controlSocketPath, type ControlCommand } from './control.js';
 import { RelayCore, CHECKIN_HOUR } from './core.js';
-import { CRED_BRAIN, readCredential } from './credentials.js';
 import { Dedup } from './dedup.js';
 import { FireBook } from './firebook.js';
 import { HealthServer } from './health.js';
@@ -125,7 +124,8 @@ export class RelayProgram {
       makeBrain: () =>
         new DirectBrain({
           supabaseUrl,
-          apiKey: readCredential(cfg.credentialsDir, CRED_BRAIN),
+          publishableKey: cfg.publishableKey!,
+          identityToken,
           httpsProxy: cfg.httpsProxy,
           timeoutMs: 1500,
           ledger,

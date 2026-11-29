@@ -11,8 +11,9 @@
 // close-out facts) are this relay's own bookkeeping; they live in the relay's local ledger
 // (src/ledger.ts), not in the brain.
 //
-// Key placement: the `apikey` header only (RUNBOOK Phase 1 key store). The key must be the service_role key:
-// the wrappers are granted to service_role only.
+// Auth: no database key. Each call carries the relay's own harness IDENTITY TOKEN as the first argument (`p_token`)
+// and the publishable (anon) key in the `apikey` and `Authorization` headers, the same pattern as public.aos_mirror_status_report.
+// The wrapper checks the token against aos_safe.harness_identities and limits the caller to its own rows (Rules 20.4, 20.7).
 
 import { randomBytes } from 'node:crypto';
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici';
@@ -207,7 +208,8 @@ export interface AosRelayApi {
 
 export interface HttpAosRelayOptions {
   supabaseUrl: string; // <SUPABASE_URL>, from the environment
-  apiKey: string; // the service_role key, read from the tmpfs credential file, never logged
+  publishableKey: string; // the public anon key (relay.env); it only lets the call reach the wrapper
+  identityToken: string; // this relay's own harness identity token, from the sign-in store; never logged
   httpsProxy?: string | null;
   timeoutMs?: number;
 }
@@ -228,8 +230,13 @@ export class HttpAosRelay implements AosRelayApi {
     try {
       res = await undiciFetch(this.base + fn, {
         method: 'POST',
-        headers: { apikey: this.opts.apiKey, Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        headers: {
+          apikey: this.opts.publishableKey,
+          Authorization: `Bearer ${this.opts.publishableKey}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ p_token: this.opts.identityToken, ...body }),
         signal: AbortSignal.timeout(this.timeoutMs),
         dispatcher: this.dispatcher,
       });
@@ -305,7 +312,8 @@ export interface PointerDirectory {
 
 export interface DirectBrainOptions {
   supabaseUrl?: string; // <SUPABASE_URL>, from the environment
-  apiKey?: string; // service_role key from the tmpfs credential file, never logged
+  publishableKey?: string; // the public anon key
+  identityToken?: string; // this relay's harness identity token, never logged
   httpsProxy?: string | null;
   timeoutMs?: number;
   relay?: AosRelayApi; // tests pass a stub wrapper; otherwise the HTTP client over supabaseUrl + apiKey
@@ -325,8 +333,8 @@ export class DirectBrain implements BrainApi {
   constructor(private readonly opts: DirectBrainOptions) {
     if (opts.relay) this.relay = opts.relay;
     else {
-      if (!opts.supabaseUrl || !opts.apiKey) throw new Error('DirectBrain needs supabaseUrl and apiKey');
-      this.relay = new HttpAosRelay({ supabaseUrl: opts.supabaseUrl, apiKey: opts.apiKey, httpsProxy: opts.httpsProxy ?? null, timeoutMs: opts.timeoutMs ?? 2500 });
+      if (!opts.supabaseUrl || !opts.publishableKey || !opts.identityToken) throw new Error('DirectBrain needs supabaseUrl, publishableKey and identityToken');
+      this.relay = new HttpAosRelay({ supabaseUrl: opts.supabaseUrl, publishableKey: opts.publishableKey, identityToken: opts.identityToken, httpsProxy: opts.httpsProxy ?? null, timeoutMs: opts.timeoutMs ?? 2500 });
     }
     this.ledger = opts.ledger ?? null;
     this.clock = opts.clock ?? Date.now;
@@ -481,10 +489,18 @@ export class DirectBrain implements BrainApi {
       slack_link: ev.slack?.permalink ?? slackLinkFor(d.slackDomain, ev.slack?.channel_id ?? d.caoBotsChannelId, ev.slack?.ts ?? null),
       pointer_synced: false,
     };
-    this.ledger.put(rec); // local first: a pointer write that times out is adopted by the retry (findFireRowByIdem)
-    await this.writePointer(rec);
-    this.markSynced(id, pointerStateFor(rec.status));
-    return this.toFireRow({ ...rec, pointer_synced: true });
+    this.ledger.put(rec); // local first: the run exists in the ledger whatever the brain says
+    try {
+      await this.writePointer(rec);
+      this.markSynced(id, pointerStateFor(rec.status));
+      return this.toFireRow({ ...rec, pointer_synced: true });
+    } catch (err) {
+      // Brain down, slow or refusing: the run is not lost and no raw error leaves here. The pointer stays unsynced and
+      // syncPointers() / findFireRowByIdem() push it later. A refusal (a 4xx other than 408 and 429) will not heal by retrying: say so once, ids only.
+      const status = err instanceof BrainError ? err.status : null;
+      if (status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429) this.opts.onNoPointer?.({ fireId: id, reason: `pointer-refused-${status}` });
+      return this.toFireRow({ ...rec, pointer_synced: false });
+    }
   }
 
   async getFireRow(id: string): Promise<FireRow | null> {

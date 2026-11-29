@@ -114,7 +114,7 @@ export interface RelayConfig {
   archiveDir: string | null; // every relay: its own brain rows past 90 days, filed into the vault nightly (R7-FU-12)
   healthBind: string[];
   supabaseUrl: string | null; // every relay reaches the brain itself
-  credentialsDir: string | null; // brain-key and the vault deploy key (tmpfs)
+  credentialsDir: string | null; // the vault deploy key (tmpfs)
   identityDir: string | null; // $CREDENTIALS_DIRECTORY: holds this relay's own `doorman-identity` (systemd LoadCredential)
   doormanUrl: string | null;
   publishableKey: string | null;

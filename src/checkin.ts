@@ -12,6 +12,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { DirectBrain } from './brain.js';
+import { brainAuth } from './doorman.js';
 import { withLegacyEnv } from './legacy.js';
 import { POLLER_AGENT, POLLER_STALE_MS } from './sweep.js';
 import { OFFLINE_DETECT_MS } from './poller.js';
@@ -30,8 +31,13 @@ export async function checkinReport(env: NodeJS.ProcessEnv = process.env, out: (
   const url = env.SUPABASE_URL;
   const dir = withLegacyEnv(env).CAO_RELAY_MINI_DIR ?? '/var/lib/cao-relay/mini';
   if (!url) return 78;
-  const key = z.object({ brainKey: z.string().min(1) }).parse(JSON.parse(readFileSync(0, 'utf8'))).brainKey;
-  const brain = new DirectBrain({ supabaseUrl: url, apiKey: key, timeoutMs: 10_000 });
+  let brain: DirectBrain;
+  try {
+    brain = new DirectBrain({ supabaseUrl: url, ...brainAuth('muse', env), timeoutMs: 10_000 }); // muse identity from the keychain; no database key
+  } catch (err) {
+    out(`check-in report not started: ${err instanceof Error ? err.message : 'error'}`);
+    return 78;
+  }
   const now = Date.now();
   const age = async (agent: string): Promise<number | null> => {
     try {
