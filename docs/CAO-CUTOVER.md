@@ -16,6 +16,8 @@ JB approved 2026-11-25: switch the live Slack relay from CTO to CAO names (chann
 | `#cao-gemini` | C0CKTLCEJ49 | exists, public |
 | `#cao-axon` | C0CKTLCH49X | exists, public |
 
+**Correction 2026-11-29:** the five ids in the table above belong to a different Slack workspace, not T0CDTE2JR0B where the relay bots live (every post and invite returned `channel_not_found`). The channels were created in T0CDTE2JR0B on 2026-11-29: `#cao-bots` C0CMR6PLH7Y, `#cao-muse` C0CNMGMUNJC, `#cao-claude` C0CNMGN0DGQ, `#cao-gemini` C0CMMSJ7Z4M, `#cao-axon` C0CMV2E08SD. `config/registry.json` carries these.
+
 No `#cto-*` channel exists, active or archived. So there is nothing to rename or create in Slack. `config/registry.json` now carries these IDs. The registry's old `ctoBotsChannelId` (C0CEU7SMCHE) is not one of them. The connector could not resolve the four bot user IDs in the registry (`user_not_found`), so it cannot confirm today's bot display names or channel membership of the relay bots.
 
 **NI Brain** (`uaztknnipdxxptrmlxlb`, schema `public`):
