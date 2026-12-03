@@ -35,7 +35,7 @@ const FIRE_STATES = [
 const HEX64 = /^[0-9a-f]{64}$/;
 
 export const JournalRecordSchema = z.object({
-  kind: z.enum(['fire-request', 'fire-state', 'breaker-count']),
+  kind: z.enum(['fire-request', 'fire-state', 'breaker-count', 'wake-request', 'wake-state']),
   fireId: z.string().min(1),
   hash: z.string().regex(HEX64).or(z.literal('')),
   timestamp: z.string().datetime(),
@@ -43,6 +43,7 @@ export const JournalRecordSchema = z.object({
   windowStart: z.string().datetime().optional(),
   cao: z.string().optional(),
   state: z.enum(FIRE_STATES).optional(),
+  wakeState: z.enum(['posted', 'delivered', 'answered', 'failed', 'reply-posted']).optional(),
   channelId: z.string().max(32).optional(),
   normHash: z.string().regex(HEX64).optional(),
   idemKey: z.string().regex(HEX64).optional(),

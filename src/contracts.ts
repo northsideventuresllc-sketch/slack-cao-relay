@@ -47,7 +47,10 @@ export interface ChannelAdapter {
 // ---------------------------------------------------------------------------
 
 /** The journal is append-only. Every record is one line, newline-delimited JSON. */
-export type JournalRecordKind = 'fire-request' | 'fire-state' | 'breaker-count';
+export type JournalRecordKind = 'fire-request' | 'fire-state' | 'breaker-count' | 'wake-request' | 'wake-state';
+
+/** The pointer states a `wake-state` record can carry. Kept in a separate field from `state` so a wake state can never flow into the fire-state switch. */
+export type WakeJournalState = 'posted' | 'delivered' | 'answered' | 'failed' | 'reply-posted';
 
 export interface JournalRecord {
   kind: JournalRecordKind;
@@ -62,6 +65,7 @@ export interface JournalRecord {
   // EXTENSION fields — ids and hashes only, never task text (D6 redaction):
   cao?: string; // CAO key (muse | claude | gemini | axon)
   state?: FireJournalState; // fire-state: the state this record moves the fire to
+  wakeState?: WakeJournalState; // wake-state: the state this record moves the wake to (never a fire state)
   channelId?: string; // fire-request: where the requester is watching
   normHash?: string; // fire-request: SHA-256 of the normalized task (task dedup)
   idemKey?: string; // fire-request: SHA-256 idempotency key (CAO + normalized task + minute bucket)
