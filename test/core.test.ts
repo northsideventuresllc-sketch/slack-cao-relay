@@ -259,6 +259,90 @@ test('unclaimed manual start: "Still waiting on a person" at 30 minutes, expiry 
   assert.equal(h.brain.rows.get(h.brain.insertOrder[0]!)?.status, 'expired');
 });
 
+test('wake (Muse): one pointer row, honest receipt, no fire, no lock, no queue entry', async () => {
+  const h = await makeHarness('muse');
+  const claude = caoEntry(h.registry, 'claude');
+  await h.core.handleEvent(mention(h, 'muse', 'heads up: the mini is back', { authorId: claude.botUserId }));
+  assert.equal(h.brain.wakePointers.size, 1);
+  const [wakeId, row] = [...h.brain.wakePointers.entries()][0]!;
+  assert.equal(row.fire_id, wakeId);
+  assert.equal(row.from_cao, 'claude');
+  assert.equal(row.to_cao, 'muse');
+  assert.equal(row.slack_channel, 'cao-muse');
+  assert.equal(row.state, 'posted');
+  assert.match(row.slack_link, /^https:\/\/northsidevent-jtb2955\.slack\.com\/archives\/CMUSE0001\/p\d+$/);
+  assert.equal(h.brain.rows.size, 0, 'adapter.fire never called: no fire row');
+  assert.equal(h.book.depth(), 0, 'no queue entry');
+  assert.equal(h.book.get(wakeId), undefined, 'FireBook ignores wake records');
+  const req = h.journal.all().find((r) => r.kind === 'wake-request');
+  assert.equal(req?.fireId, wakeId);
+  assert.equal(req?.hash.length, 64);
+  assert.ok(!JSON.stringify(h.journal.all()).includes('mini is back'), 'journal holds hashes only');
+  assert.equal(h.journal.all().find((r) => r.kind === 'wake-state')?.wakeState, 'posted');
+  const reply = h.sender.texts()[0]!;
+  assert.match(reply, /^Got it — Muse CAO has no wake-up yet, this is queued as a pointer\. Wake id relay-[0-9a-f-]+?\.$/);
+  assert.equal(/Wake id ((?:relay|p)-[0-9a-f-]+)/.exec(reply)?.[1] ?? null, wakeId);
+  assert.ok(!/Started/i.test(reply), 'nothing says "started" in Phase 1');
+});
+
+test('wake (manual CAO): honest receipt names the CAO and says a person starts it', async () => {
+  const h = await makeHarness('claude');
+  await h.core.handleEvent(mention(h, 'claude', 'please check the mini heartbeat'));
+  assert.equal(h.brain.wakePointers.size, 1);
+  const [wakeId, row] = [...h.brain.wakePointers.entries()][0]!;
+  assert.equal(row.from_cao, 'muse');
+  assert.equal(row.to_cao, 'claude');
+  assert.equal(row.slack_channel, 'cao-claude');
+  const reply = h.sender.texts()[0]!;
+  assert.match(reply, /^Noted — Claude CAO has been told, a person starts it\. Wake id relay-[0-9a-f-]+?\.$/);
+  assert.equal(/Wake id ((?:relay|p)-[0-9a-f-]+)/.exec(reply)?.[1] ?? null, wakeId);
+  assert.ok(!/Started/i.test(reply));
+  assert.equal(h.brain.rows.size, 0);
+});
+
+test('wake filed while a run is in progress still files (no lock, no queue check)', async () => {
+  const h = await makeHarness('claude');
+  await h.core.handleEvent(mention(h, 'claude', 'fire: task one'));
+  assert.equal(h.brain.rows.size, 1);
+  await h.core.handleEvent(mention(h, 'claude', 'heads up while busy'));
+  assert.equal(h.brain.wakePointers.size, 1, 'wake filed despite the running lock');
+  assert.equal(h.brain.rows.size, 1, 'still exactly one fire row');
+  assert.match(h.sender.texts().at(-1)!, /^Noted — Claude CAO has been told/);
+});
+
+test('wake dedup: a re-delivered event writes no second pointer and posts no second receipt', async () => {
+  const h = await makeHarness('muse');
+  const claude = caoEntry(h.registry, 'claude');
+  const ev = mention(h, 'muse', 'heads up: the mini is back', { authorId: claude.botUserId });
+  await h.core.handleEvent(ev);
+  await h.core.handleEvent(ev); // Slack redelivery
+  assert.equal(h.brain.wakePointers.size, 1);
+  assert.equal(h.sender.posts.length, 1);
+});
+
+test('wakes from JB and from non-CAO authors are ignored (no pointer, no receipt)', async () => {
+  const h = await makeHarness('muse');
+  const claude = caoEntry(h.registry, 'claude');
+  await h.core.handleEvent(mention(h, 'muse', 'heads up', { authorId: h.registry.jbUserId }));
+  await h.core.handleEvent(mention(h, 'muse', 'heads up', { authorId: 'UOTHER123' }));
+  await h.core.handleEvent(mention(h, 'muse', 'heads up', { authorId: claude.botUserId, channelId: 'COTHER001' }));
+  assert.equal(h.brain.wakePointers.size, 0);
+  assert.equal(h.sender.posts.length, 0);
+});
+
+test('wake failure: pointer write throws → honest failure receipt, wake-failed alert, no retry scheduled', async () => {
+  const h = await makeHarness('muse');
+  const claude = caoEntry(h.registry, 'claude');
+  h.brain.failWakePointer = true;
+  await h.core.handleEvent(mention(h, 'muse', 'heads up: the mini is back', { authorId: claude.botUserId }));
+  assert.equal(h.sender.texts()[0], 'Could not file this wake. Muse CAO has been told. Please re-tag.');
+  assert.ok(h.alerts.includes('wake-failed'));
+  assert.ok(!h.alerts.includes('start-event-failed'), 'wake failures never go through startFailed');
+  assert.equal(h.core.pendingRetries.size, 0, 'no hourly retry for wakes');
+  assert.equal(h.brain.wakePointers.size, 0);
+  assert.equal(h.brain.rows.size, 0);
+});
+
 test('restore: re-posts a failed short reply from the brain row and posts the current state', async () => {
   const h = await makeHarness('claude');
   h.sender.fail = true;

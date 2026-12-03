@@ -26,6 +26,16 @@ export const T = {
   waitingBothDown: (task: string, fireId: string): string =>
     `Waiting. It will start at the next check-in. If the relay restarts before then, this start may be lost — please re-send it if no reply arrives. Task: ${short(task)} — fire id ${fireId}.`,
   alreadyRunning: (): string => 'Already running. No second run started.',
+  /** Phase 1 (honest receipt): Muse has no wake-up yet — this is a pointer, not a start. Never says "started". */
+  wakeNoStarter: (_task: string, wakeId: string): string =>
+    `Got it — Muse CAO has no wake-up yet, this is queued as a pointer. Wake id ${wakeId}.`,
+  /** Phase 1 (honest receipt): manual CAOs have no starter yet — a person starts it. Never says "started". */
+  wakeManual: (_task: string, wakeId: string, cao: CaoEntry): string =>
+    `Noted — ${cao.displayName} has been told, a person starts it. Wake id ${wakeId}.`,
+  /** Phase 1: a wake that could not be filed. No retry is scheduled — the sender re-tags. */
+  wakeFailed: (_wakeId?: string): string => 'Could not file this wake. Muse CAO has been told. Please re-tag.',
+  /** Defined now, posted only when a starter has actually accepted the wake (Phase 2/3). Never posted in Phase 1. */
+  wakeAccepted: (_task: string, wakeId: string, cao: CaoEntry): string => `Waking ${cao.displayName} — wake id ${wakeId}.`,
   /** KAR-FU-4: a person ran a /fire command; starts come from the CAO bots (the allowlist). */
   notAllowed: (): string => 'Starts come from the CAO bots only. Ask Muse CAO in main chat.',
   queueFull: (): string => 'Not started. The queue for this CAO is full (10 waiting).',
@@ -114,6 +124,10 @@ export const TEMPLATE_PREFIXES = [
   'Start one CAO at a time.',
   'I only take /fire commands here.',
   'Could not start this',
+  'Got it — Muse CAO has no wake-up yet',
+  'Noted — ',
+  'Could not file this wake.',
+  'Waking ',
   'No activity for 6 hours',
   'The mini poller',
   'Nightly copy check:',

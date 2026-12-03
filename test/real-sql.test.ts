@@ -182,6 +182,27 @@ pgTest('real SQL: a sender cannot write a pointer into another CAO, and no messa
   await assert.rejects(http('claude').upsert('relay_pointers', { ...good, to_cao: 'axon' }, 'row_id'), /brain http 400/);
 });
 
+pgTest('real SQL: the RECEIVING relay writes a wake pointer (onConflict nothing: a second insert is a no-op); the sender cannot', async () => {
+  const brain = brainFor('claude');
+  const wake = {
+    row_id: 'relay-20261129000000-0002',
+    from_cao: 'muse',
+    to_cao: 'claude',
+    slack_channel: 'cao-claude',
+    slack_link: `https://x.slack.com/archives/${claude.channelId}/p1762400000000100`,
+    fire_id: 'relay-20261129000000-0002',
+    state: 'posted',
+  } as const;
+  await brain.insertWakePointer(wake);
+  const stored = psql(`select from_cao||'>'||to_cao||' '||state||' '||fire_id from aos.relay_pointers where row_id = '${wake.row_id}'`);
+  assert.equal(stored.stdout.trim(), 'muse>claude posted relay-20261129000000-0002');
+  await brain.insertWakePointer(wake); // a second insert of the same id is a no-op, not an error
+  assert.equal(psql(`select count(*) from aos.relay_pointers where row_id = '${wake.row_id}'`).stdout.trim(), '1');
+  await assert.rejects(brainFor('muse').insertWakePointer(wake), /brain http 400/); // muse is the sender, not the receiver
+  await brain.setWakePointerState(wake.row_id, 'failed');
+  assert.equal(psql(`select state from aos.relay_pointers where row_id = '${wake.row_id}'`).stdout.trim(), 'failed');
+});
+
 pgTest('real SQL: heartbeat update may touch heartbeat_at only, never rename agent', async () => {
   const muse = new HttpAosRelay({ supabaseUrl: base, publishableKey: PUB, identityToken: TOK.muse, timeoutMs: 20_000 });
   assert.equal((await muse.upsert('cao_heartbeat', { agent: 'MUSE', heartbeat_at: '2026-11-29T10:00:00Z' }, 'agent')).length, 1);

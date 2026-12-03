@@ -12,6 +12,8 @@ import {
   type HeartbeatRow,
   type LeaseRow,
   type NewFireRow,
+  type PointerState,
+  type WakePointer,
   newRelayRowId,
 } from '../src/brain.js';
 import { Blocklist } from '../src/blocklist.js';
@@ -52,8 +54,10 @@ export class FakeBrain implements BrainApi {
   rows = new Map<string, FireRow>();
   leases = new Map<string, LeaseRow>();
   heartbeats = new Map<string, HeartbeatRow>();
+  wakePointers = new Map<string, Omit<WakePointer, 'state'> & { state: PointerState }>();
   down = false;
   delayMs = 0; // simulate a slow (answering) brain
+  failWakePointer = false; // simulate a wake pointer write failure
   insertOrder: string[] = [];
   private seq = 0;
   constructor(private readonly clock: FakeClock) {}
@@ -144,6 +148,16 @@ export class FakeBrain implements BrainApi {
   async getHeartbeat(agent: string): Promise<HeartbeatRow | null> {
     this.check();
     return this.heartbeats.get(agent) ?? null;
+  }
+  async insertWakePointer(row: WakePointer): Promise<void> {
+    this.check();
+    if (this.failWakePointer) throw new BrainError('unreachable', null);
+    if (!this.wakePointers.has(row.row_id)) this.wakePointers.set(row.row_id, { ...row });
+  }
+  async setWakePointerState(rowId: string, state: PointerState): Promise<void> {
+    this.check();
+    const p = this.wakePointers.get(rowId);
+    if (p) this.wakePointers.set(rowId, { ...p, state });
   }
 }
 

@@ -8,7 +8,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { Blocklist } from './blocklist.js';
-import { relayEvidence, type BrainApi, type FireRow, type RelayEvidence } from './brain.js';
+import { relayEvidence, newRelayRowId, slackLinkFor, type BrainApi, type FireRow, type RelayEvidence, type WakePointer } from './brain.js';
 import type { Breaker } from './breaker.js';
 import { REPLY_BREAKER } from './breaker.js';
 import type { CostEnvelope } from './caps.js';
@@ -103,7 +103,9 @@ export type StartOutcome =
   | 'stale-epoch'
   | 'started'
   | 'held-brain-down'
-  | 'refused-journal';
+  | 'refused-journal'
+  | 'wake-queued'
+  | 'wake-failed';
 
 export class RelayCore {
   readonly allowed: Set<string>;
@@ -273,8 +275,93 @@ export class RelayCore {
       await this.replyTimed(ev.channelId, parsed.text, ctx.receivedAt, null);
       return 'replied';
     }
+    if (parsed.kind === 'wake') {
+      this.d.runlog.check(ctx.eventKey, 'pattern', 'wake');
+      return this.handleWake(parsed.text, ctx);
+    }
     this.d.runlog.check(ctx.eventKey, 'pattern', 'ok');
     return this.handleStart(parsed.task, ctx);
+  }
+
+  // -------------------------------------------------------------------------
+  // The wake path (Phase 1) — a plain tag files a pointer, it never starts work
+  // -------------------------------------------------------------------------
+
+  /**
+   * A wake is NOT a fire. It never takes the already-running lock, never checks
+   * queue depth, never calls `adapter.fire`, never creates a fire ledger run,
+   * and never schedules a retry. A wake arriving while a run is in progress is
+   * still filed — the CAO reads it when its turn runs.
+   */
+  async handleWake(text: string, ctx: StartContext): Promise<StartOutcome> {
+    const now = this.now();
+    const normHash = normalizedTaskHash(text);
+    const idemKey = idempotencyKey(this.d.cao.key, text, ctx.idemAt);
+
+    // Dedup (idempotent on the wake id): a re-delivered Slack event is a no-op.
+    const verdict = ctx.isRetry ? this.d.dedup.checkRetry(idemKey, normHash, now) : this.d.dedup.check(ctx.eventKey, idemKey, normHash, now);
+    this.d.runlog.check(ctx.eventKey, 'dedup', verdict);
+    if (verdict !== 'ok') return 'duplicate';
+
+    // Lease fence, inside the ack budget. Stale epoch → no pointer, no receipt.
+    const deadline = ctx.receivedAt + (this.d.ackBudgetMs ?? ACK_BUDGET_MS);
+    const left = (): number => Math.max(50, deadline - this.now());
+    const [leaseR] = await Promise.allSettled([withTimeout(this.d.lease.verifyLive(), left())]);
+    const fenced = leaseR.status === 'fulfilled' ? leaseR.value : this.d.lease.canAct();
+    if (!fenced) {
+      this.d.runlog.check(ctx.eventKey, 'lease', 'stale-epoch');
+      this.d.alert('wake-failed', { eventKey: ctx.eventKey });
+      return 'wake-failed';
+    }
+
+    const wakeId = newRelayRowId(now);
+    const fromKey = this.d.registry.caos.find((c) => c.botUserId === ctx.authorId)?.key;
+    if (!fromKey) {
+      this.d.alert('wake-failed', { eventKey: ctx.eventKey });
+      return 'wake-failed';
+    }
+    const channelName =
+      ctx.channelId === this.d.registry.caoBotsChannelId
+        ? 'cao-bots'
+        : (this.d.registry.caos.find((c) => c.channelId === ctx.channelId)?.channelName ?? this.d.cao.channelName);
+    const row: WakePointer = {
+      row_id: wakeId,
+      from_cao: fromKey,
+      to_cao: this.d.cao.key,
+      slack_channel: channelName,
+      slack_link: slackLinkFor(this.d.registry.workspace.domain, ctx.channelId, ctx.messageTs),
+      fire_id: wakeId,
+      state: 'posted',
+    };
+    try {
+      await withTimeout(this.d.brain.insertWakePointer(row), left());
+      this.record({ kind: 'wake-request', fireId: wakeId, hash: sha256(text), normHash, idemKey, eventKey: ctx.eventKey, channelId: ctx.channelId });
+    } catch (err) {
+      // No retry, no hold in memory, no hourly retry — the sender re-tags.
+      this.d.log.warn('wake pointer write failed', { err: errorCode(err) });
+      try {
+        await this.d.brain.setWakePointerState(wakeId, 'failed');
+      } catch {
+        // no row to mark
+      }
+      await this.replyTimed(ctx.channelId, T.wakeFailed(wakeId), ctx.receivedAt, wakeId);
+      this.d.alert('wake-failed', { fireId: wakeId });
+      return 'wake-failed';
+    }
+    this.d.dedup.accept(idemKey, normHash, wakeId, this.now());
+
+    // Starter dispatch (written now, both arms honest in Phase 1): no starter
+    // exists for any harness yet, so both arms post the honest receipt and the
+    // pointer stays `posted`. Phase 2/3 replace an arm with a starter call.
+    const receipt = this.d.cao.adapter === 'automatic-muse' ? T.wakeNoStarter(text, wakeId) : T.wakeManual(text, wakeId, this.d.cao);
+    await this.replyTimed(ctx.channelId, receipt, ctx.receivedAt, wakeId);
+    try {
+      this.record({ kind: 'wake-state', fireId: wakeId, hash: '', wakeState: 'posted', channelId: ctx.channelId });
+    } catch (err) {
+      // The pointer is written and the receipt is posted; a lost journal line must not un-file the wake.
+      this.d.log.warn('wake-state not journaled', { fireId: wakeId, err: errorCode(err) });
+    }
+    return 'wake-queued';
   }
 
   /** `message` events: never parsed for starts (single-parser rule). They carry aborts. */

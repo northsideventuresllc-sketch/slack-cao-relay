@@ -323,6 +323,21 @@ In the brain, one pointer row in `aos.relay_pointers` (no message text):
 
 In the relay's own ledger (`fire-ledger.json`, local, no text): the fine status, `fired_at` / `completed_at`, and `evidence` = `{v, cao, task_hash, norm_hash, idem_key, epoch, slack{channel_id,ts,permalink}, run_chat_url, link_posted_at, last_progress_at, claim, lock_cleared, closeout}`.
 
+### Wake (Phase 1) — a plain tag files a pointer, it never starts work
+
+A plain `app_mention` of a CAO's bot (tag, no `fire:`) is a **wake**: the relay writes one pointer row in `aos.relay_pointers` (same columns as a fire pointer, no message text) and posts an **honest receipt** — never "started", because no starter exists for any harness yet. Waking is Phases 2–3; Phase 1 only files the pointer.
+
+| Column | Wake value |
+|---|---|
+| `row_id` | wake id: `relay-<yyyymmddhhmmss>-<4 hex>`, made by the relay. It is the wake id quoted in the receipt. |
+| `from_cao` / `to_cao` | the sender and target CAO keys. Written only by the receiving relay (`to_cao` = caller). |
+| `slack_channel` | `cao-bots`, `cao-muse`, `cao-claude`, `cao-gemini` or `cao-axon` |
+| `slack_link` | the Slack permalink of the tag message |
+| `fire_id` | the wake id (same shortcut as fire rows: run id = fire id) |
+| `state` | `posted` on write → `delivered` (starter accepted, Phases 2–3) → `answered` (CAO replied in Slack, Phase 4); `failed` (could not be filed) |
+
+Receipts (exact wording — do not soften): Muse — "Got it — Muse CAO has no wake-up yet, this is queued as a pointer. Wake id <id>." Manual CAOs (Claude, Gemini, AXON) — "Noted — <Name> has been told, a person starts it. Wake id <id>." A wake that could not be filed — "Could not file this wake. Muse CAO has been told. Please re-tag." There is **no retry** for wakes: the sender re-tags. A wake never takes the already-running lock, never checks queue depth, never calls `adapter.fire`, and never creates a fire ledger run. The relay's own template posts (close-out map, daily-open, pointer) tag all four bots and are ignored in the wake path, as are self-authored posts.
+
 ---
 
 ## 7. Close-out (D5)
@@ -578,7 +593,7 @@ Local checks, run in the repo:
 ```bash
 npm ci && npm run check
 ```
-That runs typecheck (`tsc --noEmit`), the test suite (74 tests), and the key-pattern grep. Run `npm run lint:shell` for the deploy scripts.
+That runs typecheck (`tsc --noEmit`), the test suite (128 tests; the 5 `real-sql` tests skip without local Postgres binaries), and the key-pattern grep. Run `npm run lint:shell` for the deploy scripts.
 
 ## No database key (doorman-only brain access)
 

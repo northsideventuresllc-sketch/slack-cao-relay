@@ -150,6 +150,17 @@ export interface NewFireRow {
   firedAt: string;
 }
 
+/** One wake pointer row in `aos.relay_pointers` — same columns as a fire pointer, no message text. */
+export interface WakePointer {
+  row_id: string; // the wake id: relay-<yyyymmddhhmmss>-<4 hex>
+  from_cao: string; // sender CAO key
+  to_cao: string; // this relay's CAO key
+  slack_channel: string; // cao-bots, cao-muse, cao-claude, cao-gemini or cao-axon
+  slack_link: string; // Slack permalink of the tag message
+  fire_id: string; // the wake id (same shortcut as fire rows: run id = fire id)
+  state: 'posted'; // written as `posted`; Phases 2–4 move it to delivered / answered / failed
+}
+
 export interface FirePatch {
   status?: RowStatus;
   completed_at?: string | null;
@@ -175,6 +186,10 @@ export interface BrainApi {
   renewLease(name: string, epoch: number, heartbeatAt: string, expiresAt: string): Promise<LeaseRow | null>; // null = epoch is stale
   upsertHeartbeat(agent: string, at: string): Promise<void>;
   getHeartbeat(agent: string): Promise<HeartbeatRow | null>;
+  /** Phase 1: write one wake pointer row (upsert, `onConflict: 'nothing'` — a second insert of the same id is a no-op, not an error). */
+  insertWakePointer(row: WakePointer): Promise<void>;
+  /** Phase 1 (`failed`) and Phases 2–4 (`delivered` / `answered`): move a wake pointer's state by row_id. */
+  setWakePointerState(rowId: string, state: PointerState): Promise<void>;
   /** Push every pointer state the brain has not yet confirmed (the ledger is written first; the brain follows). Returns rows synced. */
   syncPointers?(): Promise<number>;
 }
@@ -420,6 +435,16 @@ export class DirectBrain implements BrainApi {
   private markSynced(id: string, pushedState: PointerState): void {
     const cur = this.ledger?.get(id);
     if (cur && pointerStateFor(cur.status) === pushedState && !cur.pointer_synced) this.ledger?.put({ ...cur, pointer_synced: true });
+  }
+
+  /** Phase 1: one wake pointer row, written by its receiving relay only (`to_cao` = caller). Exactly-once on `row_id`. */
+  async insertWakePointer(row: WakePointer): Promise<void> {
+    await this.relay.upsert('relay_pointers', { ...row }, 'row_id', 'nothing');
+  }
+
+  /** Phase 1 (`failed`) and Phases 2–4 (`delivered` / `answered`): move a wake pointer's state. */
+  async setWakePointerState(rowId: string, state: PointerState): Promise<void> {
+    await this.relay.update('relay_pointers', { row_id: rowId }, { state });
   }
 
   async syncPointers(): Promise<number> {

@@ -188,7 +188,7 @@ export class RelayProgram {
         const text = await slack.messageText(p.channelId, p.ts);
         if (!text) return null;
         const parsed = parseStart({ eventId: '', channelId: p.channelId, authorId: '', text, timestamp: p.ts, ingress: 'app_mention' }, cao, cfg.registry);
-        return parsed.kind === 'start' ? parsed.task : null;
+        return parsed.kind === 'start' ? parsed.task : parsed.kind === 'wake' ? parsed.text : null;
       },
       quarantine: new Quarantine(cfg.stateDir, this.clock),
       runlog,

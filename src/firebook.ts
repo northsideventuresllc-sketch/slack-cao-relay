@@ -46,6 +46,9 @@ export class FireBook {
 
   /** Apply one journal record (load or live). */
   apply(r: JournalRecord): void {
+    // Phase 1: a wake is never a fire — wake records never enter the queue,
+    // hold the already-running lock, or count toward queue depth.
+    if (r.kind === 'wake-request' || r.kind === 'wake-state') return;
     if (r.kind === 'breaker-count') return;
     const at = Date.parse(r.timestamp);
     if (r.kind === 'fire-request') {
