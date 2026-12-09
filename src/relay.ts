@@ -224,6 +224,7 @@ export class RelayProgram {
 
     // Restore (D6 steps 1–5) and the reconciler, before taking new events.
     await this.lane.run(() => maintenance.restore()).catch((err) => this.log.error('restore failed', { err: errorCode(err) }));
+    this.log.info('restore done');
 
     // Muse-only duties.
     let duties: MuseDuties | null = null;
@@ -245,6 +246,7 @@ export class RelayProgram {
     // Pointer states the brain missed while it was down (the ledger is written first): push them now and every minute.
     const syncPointers = (): Promise<unknown> => (brain.syncPointers ? brain.syncPointers() : Promise.resolve(0));
     await syncPointers().catch(() => undefined);
+    this.log.info('syncPointers done');
     this.every(MIN, syncPointers);
 
     // Socket Mode.

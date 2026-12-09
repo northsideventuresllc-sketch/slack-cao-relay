@@ -84,6 +84,11 @@ class EventQueue<T> {
   }
 }
 
+/** apps.connections.open (the WSS URL fetch) must answer inside this. The socket client's web call has no timeout by default (timeout 0), so a stalled fetch hangs the relay silently. */
+const WSS_URL_TIMEOUT_MS = 10_000;
+/** Socket Mode start (URL fetch + WebSocket handshake) must finish inside this. A stall rejects instead of hanging the relay, so the failure is logged and the process restarts. */
+const SOCKET_START_TIMEOUT_MS = 30_000;
+
 export class SlackChannel implements ChannelAdapter {
   readonly web: WebClient;
   private readonly socket: SocketModeClient;
@@ -108,12 +113,15 @@ export class SlackChannel implements ChannelAdapter {
       appToken: opts.appToken,
       autoReconnectEnabled: false,
       logLevel: LogLevel.ERROR,
-      clientOptions: { retryConfig: { retries: 0 } },
+      clientOptions: { retryConfig: { retries: 0 }, timeout: WSS_URL_TIMEOUT_MS },
       ...(dispatcher ? { dispatcher } : {}),
     });
     this.socket.on('slack_event', (args: { ack: (r?: unknown) => Promise<void>; type: string; body: unknown; retry_num?: number }) => {
       void args.ack().catch(() => this.opts.log.warn('ack failed'));
       this.ingest(args.type, args.body, args.retry_num);
+    });
+    this.socket.on('authenticated', () => {
+      this.opts.log.info('WSS URL received');
     });
     this.socket.on('disconnected', () => {
       if (!this.stopping) void this.reconnect();
@@ -121,7 +129,22 @@ export class SlackChannel implements ChannelAdapter {
   }
 
   async start(): Promise<void> {
-    await this.socket.start();
+    this.opts.log.info('socket start attempted');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.socket.start(),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`socket start timed out after ${SOCKET_START_TIMEOUT_MS} ms`)), SOCKET_START_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (err) {
+      this.opts.log.error('socket start failed', { err });
+      throw err;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    this.opts.log.info('socket connected');
   }
 
   async stop(): Promise<void> {
